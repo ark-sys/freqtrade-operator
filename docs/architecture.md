@@ -95,6 +95,10 @@ freqtrade image, a `Service` fronting its REST API, and a PVC holding `tradesv3.
 restarts. Everything runs under a `restricted` Pod Security Standard-compatible `SecurityContext`
 (P3-3) with no `NetworkPolicy` hole beyond what `FreqUI` specifically needs (P3-4).
 
+Every image the operator chooses itself is pinned by digest in `controllers/shared/image.go`: the
+default freqtrade image, and the busybox behind `init-user-data` (creates the scratch directories on
+the PVC before freqtrade starts; shared with `Backtest`).
+
 `controllers/tradebot/poller.go` is a separate, non-reconcile-loop process (only the leader
 replica runs it) that polls each `TradeBot`'s own REST API on `spec.introspection.interval` (10s
 minimum, enforced by the admission webhook - freqtrade's API isn't built for tight polling loops,

@@ -71,6 +71,16 @@ helm upgrade freqtrade-operator oci://ghcr.io/ark-sys/freqtrade-operator --versi
 own). The `install.yaml` path (`kubectl apply -f .../install.yaml`) already includes the CRDs on
 every apply, so a plain re-apply is sufficient there.
 
+## Upgrades that restart running bots
+
+An operator upgrade that changes the pod template it builds (a new default freqtrade image, a new
+`init-user-data` image or resources, a security context change) restarts **every** `TradeBot` pod
+once, as soon as the new operator reconciles, and several at the same time.
+`spec.updateStrategy: Manual` does not hold that back: it only gates *config* changes, by keeping the
+previous config hash on the template. Trades and logs are on the bot's PVC and survive, but a bot
+isn't watching its open positions while it restarts, so pick the moment. The
+[changelog](../CHANGELOG.md) says which releases do this. Finished `Backtest`s are not re-run.
+
 ## Rewriting existing objects into `v1beta1` storage
 
 Every object above keeps reading back fine as `v1alpha1` for as long as this operator serves it.

@@ -27,6 +27,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	freqtradev1beta1 "github.com/ark-sys/freqtrade-operator/api/v1beta1"
+	"github.com/ark-sys/freqtrade-operator/controllers/shared"
 	"github.com/ark-sys/freqtrade-operator/test/utils"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -91,15 +92,16 @@ func backtestContext() {
 			Expect(bt.Status.ResultsPVCName).NotTo(BeEmpty())
 
 			By("mounting the results PVC read-only from a throwaway pod and checking it's non-empty")
+			// The same image as init-user-data, so the node that ran the Backtest already has it.
 			probePod := "e2e-backtest-results-probe"
 			cmd := exec.Command("kubectl", "run", probePod, "--restart=Never",
 				"-n", tradingNamespace,
-				"--image=busybox:latest",
+				"--image="+shared.InitUserDataImage,
 				"--overrides", fmt.Sprintf(`{
 					"spec": {
 						"containers": [{
 							"name": "%s",
-							"image": "busybox:latest",
+							"image": "%s",
 							"command": ["sh", "-c", "ls -A /results | grep -q ."],
 							"volumeMounts": [{"name": "results", "mountPath": "/results", "readOnly": true}],
 							"securityContext": {
@@ -113,7 +115,7 @@ func backtestContext() {
 						"securityContext": {"runAsUser": 1000, "runAsGroup": 1000, "fsGroup": 1000},
 						"volumes": [{"name": "results", "persistentVolumeClaim": {"claimName": "%s"}}]
 					}
-				}`, probePod, bt.Status.ResultsPVCName),
+				}`, probePod, shared.InitUserDataImage, bt.Status.ResultsPVCName),
 			)
 			_, err := utils.Run(cmd)
 			Expect(err).NotTo(HaveOccurred(), "Failed to create the results-PVC probe pod")

@@ -1,10 +1,12 @@
 package resources
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
 	freqtradev1alpha1 "github.com/ark-sys/freqtrade-operator/api/v1alpha1"
+	"github.com/ark-sys/freqtrade-operator/controllers/shared"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -306,8 +308,37 @@ func TestBuildPod_ImageAppliesToMainAndInitUserData(t *testing.T) {
 		t.Errorf("expected the main container to use the resolved image %q, got %q", testImage, spec.Containers[0].Image)
 	}
 	initUserData := initContainerNamed(spec, "init-user-data")
-	if initUserData == nil || initUserData.Image != "busybox:latest" {
+	if initUserData == nil || initUserData.Image != shared.InitUserDataImage {
 		t.Errorf("expected init-user-data to keep using busybox regardless of the resolved freqtrade image, got %+v",
 			initUserData)
+	}
+}
+
+// Both init-user-data variants are built separately, so both are checked: an
+// unset resources block is BestEffort for that container, and gets the pod
+// refused outright in a namespace with a ResourceQuota on requests/limits.
+func TestBuildPod_InitUserDataIsPinnedAndSized(t *testing.T) {
+	for name, pvc := range map[string]*freqtradev1alpha1.PVCSpec{
+		"default":              nil,
+		"fixVolumePermissions": {FixVolumePermissions: ptrBoolPod(true)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tradeBot := freqtradev1alpha1.TradeBot{
+				ObjectMeta: metav1.ObjectMeta{Name: testBotName, Namespace: testNamespace},
+				Spec:       freqtradev1alpha1.TradeBotSpec{App: &freqtradev1alpha1.TBAppConfig{PVCSpec: pvc}},
+			}
+			spec := BuildPod(tradeBot, testImage, "SampleStrategy", "my-bot-config", "my-bot-strategy", "my-bot-data", nil)
+
+			if len(spec.InitContainers) != 1 || spec.InitContainers[0].Name != "init-user-data" {
+				t.Fatalf("expected init-user-data as the only init container, got %+v", spec.InitContainers)
+			}
+			initUserData := spec.InitContainers[0]
+			if initUserData.Image != shared.InitUserDataImage {
+				t.Errorf("expected the shared pinned image %q, got %q", shared.InitUserDataImage, initUserData.Image)
+			}
+			if !reflect.DeepEqual(initUserData.Resources, shared.InitUserDataResources()) {
+				t.Errorf("expected the shared init-user-data resources, got %+v", initUserData.Resources)
+			}
+		})
 	}
 }

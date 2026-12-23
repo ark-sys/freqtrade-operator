@@ -1,9 +1,11 @@
 package resources
 
 import (
+	"reflect"
 	"testing"
 
 	freqtradev1beta1 "github.com/ark-sys/freqtrade-operator/api/v1beta1"
+	"github.com/ark-sys/freqtrade-operator/controllers/shared"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -115,6 +117,23 @@ func TestBuildPod_NoCacheMeansNoCacheVolumeOrInitContainer(t *testing.T) {
 	if len(podSpec.InitContainers) != 2 {
 		t.Errorf("expected exactly two init containers with no cache, got %d: %+v",
 			len(podSpec.InitContainers), podSpec.InitContainers)
+	}
+}
+
+func TestBuildPod_InitUserDataIsPinnedAndSized(t *testing.T) {
+	podSpec := BuildPod(
+		freqtradev1beta1.Backtest{}, "freqtradeorg/freqtrade:2024.1", "operator-img", "SampleStrategy", "cfg", "strategy-cm",
+	)
+
+	initUserData := podSpec.InitContainers[0]
+	if initUserData.Name != "init-user-data" {
+		t.Fatalf("expected the first init container to be init-user-data, got %s", initUserData.Name)
+	}
+	if initUserData.Image != shared.InitUserDataImage {
+		t.Errorf("expected the shared pinned image %q, got %q", shared.InitUserDataImage, initUserData.Image)
+	}
+	if !reflect.DeepEqual(initUserData.Resources, shared.InitUserDataResources()) {
+		t.Errorf("expected the shared init-user-data resources, got %+v", initUserData.Resources)
 	}
 }
 
