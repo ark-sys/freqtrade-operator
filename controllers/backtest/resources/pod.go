@@ -141,9 +141,10 @@ func BuildPod(
 
 	initContainers := []corev1.Container{{
 		Name:            "init-user-data",
-		Image:           "busybox:latest",
+		Image:           shared.InitUserDataImage,
 		ImagePullPolicy: corev1.PullIfNotPresent,
 		SecurityContext: shared.RestrictedSecurityContext(),
+		Resources:       shared.InitUserDataResources(),
 		Command:         []string{"sh", "-c"},
 		Args:            []string{"mkdir -p /freqtrade/user_data/logs /freqtrade/user_data/data"},
 		VolumeMounts:    []corev1.VolumeMount{{Name: userDataVolumeName, MountPath: userDataMountPath}},

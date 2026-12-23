@@ -13,3 +13,22 @@ package shared
 // `download-data`) before pinning it.
 const DefaultFreqtradeImage = "freqtradeorg/freqtrade@sha256:" +
 	"7031bca43ed7668ebf421725dd5016acade6ef88b0771db3e08c96e6d19a42db"
+
+// InitUserDataImage is what the init-user-data container runs, in both
+// controllers/tradebot and controllers/backtest: a shell and mkdir (plus
+// chmod/chown under fixVolumePermissions), nothing else. Pinned by tag and
+// digest for the same reason as DefaultFreqtradeImage above: with the old
+// busybox:latest, what ran next to the user-data volume depended on which
+// build a node happened to have cached. The digest is the multi-arch index,
+// not one platform's manifest, so arm64 nodes resolve it too; check a new one
+// with `docker buildx imagetools inspect busybox:<tag>`.
+//
+// A constant rather than a flag like --default-freqtrade-image: nobody picks
+// a busybox version the way they pick a freqtrade version, and
+// spec.app.pod.initContainers (spec.pod.initContainers on a Backtest) already
+// replaces the whole container for anyone who has to run something else.
+//
+// Changing it changes every TradeBot's pod template, so an operator upgrade
+// that carries a new value restarts every bot once - see docs/upgrading.md.
+const InitUserDataImage = "busybox:1.38.0@sha256:" +
+	"850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5"

@@ -42,3 +42,22 @@ func DefaultContainerResources() corev1.ResourceRequirements {
 		},
 	}
 }
+
+// InitUserDataResources sizes init-user-data, which only ever runs a few
+// busybox applets and exits. Set explicitly so the container doesn't get a
+// pod rejected by a ResourceQuota, or flagged by a policy that requires
+// requests and a memory limit on every container. It never raises what the
+// scheduler reserves: a pod's effective request is the larger of its init and
+// main containers', and DefaultContainerResources is well above this. No CPU
+// limit, so a chown over a large volume (fixVolumePermissions) isn't throttled.
+func InitUserDataResources() corev1.ResourceRequirements {
+	return corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("10m"),
+			corev1.ResourceMemory: resource.MustParse("16Mi"),
+		},
+		Limits: corev1.ResourceList{
+			corev1.ResourceMemory: resource.MustParse("64Mi"),
+		},
+	}
+}

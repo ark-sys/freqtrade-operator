@@ -104,9 +104,10 @@ func BuildPod(
 		runAsRoot := int64(0)
 		initUserData = corev1.Container{
 			Name:            "init-user-data",
-			Image:           "busybox:latest",
+			Image:           shared.InitUserDataImage,
 			ImagePullPolicy: corev1.PullIfNotPresent,
 			SecurityContext: &corev1.SecurityContext{RunAsUser: &runAsRoot, RunAsGroup: &runAsRoot},
+			Resources:       shared.InitUserDataResources(),
 			Command:         []string{"sh", "-c"},
 			Args: []string{
 				"mkdir -p /freqtrade/user_data/logs /freqtrade/user_data/data && " +
@@ -117,9 +118,10 @@ func BuildPod(
 	} else {
 		initUserData = corev1.Container{
 			Name:            "init-user-data",
-			Image:           "busybox:latest",
+			Image:           shared.InitUserDataImage,
 			ImagePullPolicy: corev1.PullIfNotPresent,
 			SecurityContext: shared.RestrictedSecurityContext(),
+			Resources:       shared.InitUserDataResources(),
 			Command:         []string{"sh", "-c"},
 			Args:            []string{"mkdir -p /freqtrade/user_data/logs /freqtrade/user_data/data"},
 			VolumeMounts:    initUserDataMounts,
