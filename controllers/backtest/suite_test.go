@@ -41,6 +41,9 @@ func TestControllers(t *testing.T) {
 		t.Skip("skipping envtest-backed suite in -short mode (make test-unit)")
 	}
 	RegisterFailHandler(Fail)
+	// Gomega's default is 1s, too short for a reconcile on a loaded CI runner: specs that wait without
+	// naming a timeout failed at random. Passing specs don't get slower.
+	SetDefaultEventuallyTimeout(15 * time.Second)
 	RunSpecs(t, "Backtest Controller Suite")
 }
 

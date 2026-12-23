@@ -176,8 +176,8 @@ func upgradeContext() {
 	// bypasses v1alpha1's own admission check, never the conversion that every write (create,
 	// update, and the status patch a reconcile would otherwise issue) has to round-trip through,
 	// because v1beta1 - the storage version - has no field a plaintext credential could land in
-	// at all. Not Ordered and independent of the redeploy above: this only needs the real,
-	// cert-manager-issued webhook server, not any particular operator generation.
+	// at all. Not Ordered and needs no particular operator generation, only the real,
+	// cert-manager-issued webhook server.
 	Context("A plaintext-credential TradeBotConfig cannot be persisted, even with the opt-out annotation", func() {
 		It("is still rejected at conversion, since v1beta1 has no field for it at all", func() {
 			ctx := context.Background()
@@ -197,9 +197,16 @@ func upgradeContext() {
 					},
 				},
 			}
-			err := k8sClient.Create(ctx, cfg)
-			Expect(err).To(HaveOccurred(), "expected conversion to reject a plaintext credential regardless of the annotation")
-			Expect(err.Error()).To(ContainSubstring("has no field for these at all"))
+			// Retried: when this runs right after the redeploy above, the Service can still route to the
+			// old manager pod, which stops accepting connections as soon as it is told to terminate.
+			// Create must fail either way, so an accepted object still fails the spec at once.
+			Eventually(func(g Gomega) {
+				err := k8sClient.Create(ctx, cfg.DeepCopy())
+				if err == nil {
+					StopTrying("expected conversion to reject a plaintext credential regardless of the annotation").Now()
+				}
+				g.Expect(err.Error()).To(ContainSubstring("has no field for these at all"))
+			}, "30s", "1s").Should(Succeed())
 		})
 	})
 }
