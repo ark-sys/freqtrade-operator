@@ -21,6 +21,10 @@ tag as a starting point for the next section - a draft aid, not a substitute for
 
 ## [Unreleased]
 
+### Security
+- golang.org/x/net 0.59.0 -> 0.64.0 for GO-2026-7051 and GO-2026-6617, and the go.opentelemetry.io/otel modules
+  1.46.0 -> 1.47.0 for GO-2026-6974. govulncheck reports all three as reachable from the operator's code.
+
 ## [0.1.1] - 2026-10-04
 
 ### Fixed
