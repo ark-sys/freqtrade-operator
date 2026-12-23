@@ -152,8 +152,13 @@ var _ = Describe("TradeBot admission webhook (P1-4)", func() {
 		tradeBot := newTestTradeBot("wh-tb-state-running", strategy.Name, cfg.Name, "trade")
 		Expect(k8sClient.Create(context.Background(), tradeBot)).To(Succeed())
 
-		tradeBot.Spec.FreqtradeArguments = []string{"--dry-run-wallet=1000"}
-		Expect(k8sClient.Update(context.Background(), tradeBot)).To(Succeed())
+		// Re-read and retry: the reconciler adds its finalizer at about the same time, and an Update
+		// from the object as created then fails with a conflict that has nothing to do with the guard.
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(context.Background(), client.ObjectKeyFromObject(tradeBot), tradeBot)).To(Succeed())
+			tradeBot.Spec.FreqtradeArguments = []string{"--dry-run-wallet=1000"}
+			g.Expect(k8sClient.Update(context.Background(), tradeBot)).To(Succeed())
+		}).Should(Succeed())
 	})
 
 	// Regression test for a real deadlock found via e2e testing (P5-3): deleting a whole
@@ -175,12 +180,10 @@ var _ = Describe("TradeBot admission webhook (P1-4)", func() {
 		Expect(k8sClient.Create(context.Background(), tradeBot)).To(Succeed())
 
 		By("waiting for the reconciler to add its finalizer")
-		// Gomega's bare Eventually default (1s) is too tight under a loaded CI
-		// runner - this spec flaked there while passing locally every time.
 		Eventually(func(g Gomega) {
 			g.Expect(k8sClient.Get(context.Background(), client.ObjectKeyFromObject(tradeBot), tradeBot)).To(Succeed())
 			g.Expect(tradeBot.Finalizers).To(ContainElement(BotFinalizer))
-		}).WithTimeout(5 * time.Second).WithPolling(50 * time.Millisecond).Should(Succeed())
+		}).Should(Succeed())
 
 		By("deleting the referenced Strategy first")
 		Expect(k8sClient.Delete(context.Background(), strategy)).To(Succeed())
