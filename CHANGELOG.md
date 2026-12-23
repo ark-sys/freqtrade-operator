@@ -21,6 +21,24 @@ tag as a starting point for the next section - a draft aid, not a substitute for
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-23
+
+**Upgrading restarts every `TradeBot` pod once**, several at the same time, `spec.updateStrategy: Manual`
+included: the pod template changes, and `Manual` only holds back config changes. Trades and logs are on
+the bot's PVC and survive. See
+[Upgrades that restart running bots](docs/upgrading.md#upgrades-that-restart-running-bots). Finished
+`Backtest`s are not re-run.
+
+### Security
+- The `init-user-data` container of every `TradeBot` and `Backtest` pod runs `busybox:1.38.0` pinned by
+  its multi-arch digest instead of `busybox:latest`, so what runs next to the user-data volume no longer
+  depends on which build a node has cached.
+
+### Fixed
+- `init-user-data` sets resource requests (10m CPU, 16Mi) and a memory limit (64Mi). It had none, so a
+  `ResourceQuota` or a policy requiring them on every container rejected or flagged each bot's pod. The
+  pod's effective request is unchanged: the freqtrade container's own default is larger.
+
 ## [0.1.1] - 2026-10-04
 
 ### Fixed
@@ -188,6 +206,7 @@ First tagged release.
   left in place as unreachable code.
 - Debug-oriented banner logging, full spec dumps, and stray `fmt.Println` calls from the reconcilers.
 
-[Unreleased]: https://github.com/ark-sys/freqtrade-operator/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/ark-sys/freqtrade-operator/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/ark-sys/freqtrade-operator/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/ark-sys/freqtrade-operator/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/ark-sys/freqtrade-operator/releases/tag/v0.1.0
