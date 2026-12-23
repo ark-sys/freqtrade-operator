@@ -98,13 +98,15 @@ var _ = Describe("FreqUI TradeBotRefsResolved condition (P2-5)", func() {
 		}
 		Expect(k8sClient.Create(ctx, tradeBot)).To(Succeed())
 
+		// Longer than eventuallyTimeout: the controller doesn't watch TradeBots, it finds the new one
+		// on its next periodic requeue, 15s after the last - as long as eventuallyTimeout itself.
 		Eventually(func(g Gomega) {
 			var latest freqtradev1beta1.FreqUI
 			g.Expect(k8sClient.Get(ctx, key, &latest)).To(Succeed())
 			cond := meta.FindStatusCondition(latest.Status.Conditions, freqtradev1alpha1.ConditionTradeBotRefsResolved)
 			g.Expect(cond).NotTo(BeNil())
 			g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
-		}, eventuallyTimeout, eventuallyPoll).Should(Succeed())
+		}, "45s", eventuallyPoll).Should(Succeed())
 	})
 })
 
