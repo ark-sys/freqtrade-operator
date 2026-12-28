@@ -116,26 +116,40 @@ not it has been rolled out to the running pods yet.
 
 ## Bot state control
 
-`TradeBot.spec.state` (`v1beta1` only) starts or stops a live bot's trading loop without restarting it - the
-operator continuously reconciles it, so a bot that crashes and comes back up is re-stopped without you having to
-ask again:
+`TradeBot.spec.state` (`v1beta1` only) starts or stops a live bot's trading loop without restarting it:
 
 ```yaml
 spec:
   state: Stopped   # default: Running
 ```
 
-This calls freqtrade's own `/api/v1/start`/`/api/v1/stop` - stopping means no new entries; any trade already open is
-left to exit on its own configured signals, exactly like stopping a bot by hand through the freqtrade UI or API.
+This calls freqtrade's own `/api/v1/start`/`/api/v1/stop`, exactly like stopping a bot by hand through the freqtrade UI
+or API. A stopped bot opens no new trades, and it doesn't look after open ones either: no exit signal, ROI or stoploss
+is acted on until it runs again. Only a stoploss order that is already on the exchange still works.
 It's not the same thing as [Bot introspection](monitoring.md#bot-introspection) (which only observes), and not the same as
 `TradeBotConfig`'s `spec.advanced.initial_state`, which only sets a bot's state at startup, in `config.json` -
 `spec.state` is for changing a **running** bot's state without the restart that avoiding open positions is the
 whole point of.
 
+**`Stopped`** is enforced. When a poll finds the bot running, because its pod restarted or somebody started it by hand,
+the operator stops it again, once per poll until it stays stopped. Only a poll tells it, so a bot that comes up trading
+(`initial_state: running`) trades until the next one. That takes about `spec.introspection.interval` (60s by default),
+or up to ten times that if polls failed while the bot was down. A bot you create as `Stopped` is no different. Without
+polls (`spec.introspection.enabled: false`) the operator doesn't notice that a bot runs again. It also can't stop a bot
+while it can't reconcile it, because a `Strategy` or `TradeBotConfig` is missing or the config is invalid. `Ready` is
+`False` then, and `StateReconciled` can be out of date.
+
+**`Running`**, the default, doesn't bring a bot back at once. One that you stop by hand, in FreqUI or Telegram, stays
+stopped at first, and `StateReconciled` can still say `True`. But the operator starts it again whenever it next has a
+reason to look at the bot: a change to its spec, annotations, config or strategy, or a restart of the operator itself, so
+also an operator upgrade. Set `state: Stopped` on a bot that has to stay stopped. Don't count on the operator after a pod
+restart either: a bot whose config doesn't say `initial_state: running` comes back stopped and can stay that way.
+
 The operator only ever calls start/stop - never anything that opens or closes a position (force-exiting,
 force-buying, or force-entering a trade); those stay with you. It also never acts on a bot it can't currently
 reach: if `BotReachable` is `False`, `StateReconciled` reports `False`/`BotUnreachable` instead of retrying
-blindly, and resumes once the next poll confirms the bot is back.
+blindly. A bot that should be stopped is dealt with as soon as a poll reaches it again.
 
 `spec.state` exists only on `v1beta1` - see [upgrading.md](upgrading.md) if you're still creating
-TradeBots as `v1alpha1`: once you set it, that object can only be edited via `v1beta1` from then on.
+TradeBots as `v1alpha1`. While it is `Stopped`, the bot can only be changed through `v1beta1`: a `v1alpha1` write
+has no field for it and would set the bot back to `Running`, so it's refused.

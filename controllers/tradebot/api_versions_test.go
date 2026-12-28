@@ -138,9 +138,6 @@ func TestReconcile_ReadsTheVersionItWatches(t *testing.T) {
 	go func() { _ = mgr.Start(ctx) }()
 
 	for gvk := range read.kinds {
-		if gvk == freqtradev1beta1.GroupVersion.WithKind("TradeBot") {
-			continue // see reconcileStateAndComputeRequeue
-		}
 		// The controller starts its watches in the background.
 		if err := wait.PollUntilContextCancel(ctx, 10*time.Millisecond, true, func(context.Context) (bool, error) {
 			return watched.has(gvk), nil
@@ -202,6 +199,30 @@ func (g *watchGate) hold(obj client.Object) (release func()) {
 	return release
 }
 
+// createRunningBot returns a bot nothing requeues: its StatefulSet is ready.
+func createRunningBot(ctx context.Context, name string) types.NamespacedName {
+	GinkgoHelper()
+	Expect(k8sClient.Create(ctx, newTestStrategy(name))).To(Succeed())
+	Expect(k8sClient.Create(ctx, newTestTradeBotConfig(name))).To(Succeed())
+	tradeBot := newTestTradeBot(name, name, name, "trade")
+	Expect(k8sClient.Create(ctx, tradeBot)).To(Succeed())
+	DeferCleanup(k8sClient.Delete, tradeBot)
+	key := client.ObjectKeyFromObject(tradeBot)
+
+	// envtest has no StatefulSet controller to report this.
+	Eventually(func(g Gomega) {
+		var sts appsv1.StatefulSet
+		g.Expect(k8sClient.Get(ctx, key, &sts)).To(Succeed())
+		sts.Status.Replicas, sts.Status.ReadyReplicas = 1, 1
+		g.Expect(k8sClient.Status().Update(ctx, &sts)).To(Succeed())
+	}).WithPolling(250 * time.Millisecond).Should(Succeed())
+	Eventually(func(g Gomega) {
+		g.Expect(k8sClient.Get(ctx, key, tradeBot)).To(Succeed())
+		g.Expect(tradeBot.Status.Phase).To(Equal("Running"))
+	}).WithPolling(250 * time.Millisecond).Should(Succeed())
+	return key
+}
+
 // On a bot that is Running, because nothing requeues that one.
 var _ = Describe("when the v1beta1 cache is behind the v1alpha1 one", func() {
 	const (
@@ -209,29 +230,6 @@ var _ = Describe("when the v1beta1 cache is behind the v1alpha1 one", func() {
 		lag            = 2 * time.Second
 		eventuallyPoll = 250 * time.Millisecond
 	)
-
-	createRunningBot := func(ctx context.Context, name string) types.NamespacedName {
-		GinkgoHelper()
-		Expect(k8sClient.Create(ctx, newTestStrategy(name))).To(Succeed())
-		Expect(k8sClient.Create(ctx, newTestTradeBotConfig(name))).To(Succeed())
-		tradeBot := newTestTradeBot(name, name, name, "trade")
-		Expect(k8sClient.Create(ctx, tradeBot)).To(Succeed())
-		DeferCleanup(k8sClient.Delete, tradeBot)
-		key := client.ObjectKeyFromObject(tradeBot)
-
-		// envtest has no StatefulSet controller to report this.
-		Eventually(func(g Gomega) {
-			var sts appsv1.StatefulSet
-			g.Expect(k8sClient.Get(ctx, key, &sts)).To(Succeed())
-			sts.Status.Replicas, sts.Status.ReadyReplicas = 1, 1
-			g.Expect(k8sClient.Status().Update(ctx, &sts)).To(Succeed())
-		}).WithPolling(eventuallyPoll).Should(Succeed())
-		Eventually(func(g Gomega) {
-			g.Expect(k8sClient.Get(ctx, key, tradeBot)).To(Succeed())
-			g.Expect(tradeBot.Status.Phase).To(Equal("Running"))
-		}).WithPolling(eventuallyPoll).Should(Succeed())
-		return key
-	}
 
 	It("picks up a new FreqUI, and later its deletion", func(ctx SpecContext) {
 		key := createRunningBot(ctx, "lag-frequi")
@@ -264,7 +262,7 @@ var _ = Describe("when the v1beta1 cache is behind the v1alpha1 one", func() {
 		Eventually(allowsFreqUI).WithPolling(eventuallyPoll).Should(BeFalse())
 	})
 
-	// The controller watches v1alpha1 TradeBots and reads spec.state from
+	// The controller takes spec changes from v1alpha1 and reads spec.state from
 	// v1beta1, see reconcileStateAndComputeRequeue for why that is enough.
 	It("acts on a changed spec.state", func(ctx SpecContext) {
 		key := createRunningBot(ctx, "lag-state")

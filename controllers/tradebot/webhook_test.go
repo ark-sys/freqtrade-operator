@@ -2,14 +2,18 @@ package tradebot
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -141,7 +145,78 @@ var _ = Describe("TradeBot admission webhook (P1-4)", func() {
 		Expect(err.Error()).To(ContainSubstring("v1beta1"))
 	})
 
-	// The mirror image of the test above: a v1alpha1 write to a TradeBot
+	// The API server calls the v1alpha1 webhook for v1beta1 writes as well.
+	// Only the version of the request may decide here.
+	Context("on a bot with spec.state Stopped", func() {
+		createStoppedBot := func(ctx context.Context, name string) *freqtradev1beta1.TradeBot {
+			GinkgoHelper()
+			Expect(k8sClient.Create(ctx, newTestStrategy(name))).To(Succeed())
+			Expect(k8sClient.Create(ctx, newTestTradeBotConfig(name))).To(Succeed())
+			tradeBot := &freqtradev1beta1.TradeBot{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace}}
+			tradeBot.Spec.ConfigRef.Name, tradeBot.Spec.StrategyRef.Name = name, name
+			tradeBot.Spec.State = freqtradev1beta1.TradeBotStateStopped
+			Expect(k8sClient.Create(ctx, tradeBot)).To(Succeed())
+			DeferCleanup(k8sClient.Delete, tradeBot)
+			return tradeBot
+		}
+
+		It("lets the operator set up a bot created that way", func(ctx SpecContext) {
+			tradeBot := createStoppedBot(ctx, "wh-stopped-created")
+			Eventually(func(g Gomega) {
+				var sts appsv1.StatefulSet
+				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(tradeBot), &sts)).To(Succeed())
+				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(tradeBot), tradeBot)).To(Succeed())
+				g.Expect(tradeBot.Finalizers).To(ContainElement(BotFinalizer))
+				g.Expect(tradeBot.Spec.State).To(Equal(freqtradev1beta1.TradeBotStateStopped))
+			}).Should(Succeed())
+		})
+
+		It("accepts v1beta1 changes, also back to Running, and still validates them", func(ctx SpecContext) {
+			tradeBot := createStoppedBot(ctx, "wh-stopped-v1beta1")
+			change := func(mutate func()) {
+				GinkgoHelper()
+				// The operator adds its finalizer meanwhile, so an update can conflict.
+				Expect(retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+					if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(tradeBot), tradeBot); err != nil {
+						return err
+					}
+					mutate()
+					return k8sClient.Update(ctx, tradeBot)
+				})).To(Succeed())
+			}
+			change(func() { tradeBot.Spec.UpdateStrategy = "Auto" })
+			Expect(tradeBot.Spec.State).To(Equal(freqtradev1beta1.TradeBotStateStopped))
+
+			bad := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"strategyRef":{"name":"nonexistent"}}}`))
+			Expect(k8sClient.Patch(ctx, tradeBot.DeepCopy(), bad)).To(MatchError(ContainSubstring("not found")))
+			bad = client.RawPatch(types.MergePatchType, []byte(`{"spec":{"introspection":{"interval":"5s"}}}`))
+			Expect(k8sClient.Patch(ctx, tradeBot.DeepCopy(), bad)).
+				To(MatchError(ContainSubstring("spec.introspection.interval")))
+
+			change(func() { tradeBot.Spec.State = freqtradev1beta1.TradeBotStateRunning })
+			Expect(tradeBot.Spec.State).To(Equal(freqtradev1beta1.TradeBotStateRunning))
+		})
+
+		It("refuses every way to write it as v1alpha1", func(ctx SpecContext) {
+			tradeBot := createStoppedBot(ctx, "wh-stopped-v1alpha1")
+			patch := func(kind types.PatchType, body string, opts ...client.PatchOption) error {
+				old := &freqtradev1alpha1.TradeBot{ObjectMeta: metav1.ObjectMeta{Name: tradeBot.Name, Namespace: testNamespace}}
+				return k8sClient.Patch(ctx, old, client.RawPatch(kind, []byte(body)), opts...)
+			}
+			refused := MatchError(ContainSubstring("spec.state=Stopped"))
+			Expect(patch(types.MergePatchType, `{"spec":{"updateStrategy":"Auto"}}`)).To(refused)
+			Expect(patch(types.MergePatchType, `{"metadata":{"annotations":{"example.com/note":"x"}}}`)).To(refused)
+			Expect(patch(types.JSONPatchType, `[{"op":"add","path":"/spec/updateStrategy","value":"Auto"}]`)).To(refused)
+			Expect(patch(types.ApplyPatchType, fmt.Sprintf(`{"apiVersion":"freqtrade.io/v1alpha1","kind":"TradeBot",`+
+				`"metadata":{"name":%q},"spec":{"config":%[1]q,"strategy":%[1]q,"updateStrategy":"Auto"}}`, tradeBot.Name),
+				client.FieldOwner("someone"), client.ForceOwnership)).To(refused)
+
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(tradeBot), tradeBot)).To(Succeed())
+			Expect(tradeBot.Spec.State).To(Equal(freqtradev1beta1.TradeBotStateStopped))
+		})
+	})
+
+	// The mirror image: a v1alpha1 write to a TradeBot
 	// that has never had spec.state set to anything but the default is
 	// completely unaffected by the new guard.
 	It("still allows a v1alpha1 write to a TradeBot with spec.state left at its Running default", func() {

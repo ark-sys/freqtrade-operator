@@ -2,19 +2,25 @@ package tradebot
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	ctrlevent "sigs.k8s.io/controller-runtime/pkg/event"
 
 	freqtradev1alpha1 "github.com/ark-sys/freqtrade-operator/api/v1alpha1"
 	freqtradev1beta1 "github.com/ark-sys/freqtrade-operator/api/v1beta1"
@@ -194,6 +200,280 @@ func TestReconcileStateChange_RecordsFailureWhenCallErrors(t *testing.T) {
 	}
 }
 
+func polledBot(state string, at metav1.Time) *freqtradev1beta1.BotStatus {
+	return &freqtradev1beta1.BotStatus{State: state, LastPollTime: &at}
+}
+
+// TestReconcileState_StopSentSincePoll: after a stop call, what the last poll
+// saw is outdated. Without a TradeBotConfig a call ends in StateChangeFailed
+// before it is made, which is how this test tells that there would be one.
+func TestReconcileState_StopSentSincePoll(t *testing.T) {
+	const stopped, running = freqtradev1beta1.TradeBotStateStopped, freqtradev1beta1.TradeBotStateRunning
+	ctx := context.Background()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.HasPrefix(req.URL.Path, "/not-there") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	}))
+	defer srv.Close()
+	firstPoll := metav1.NewTime(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC))
+
+	for _, tt := range []struct {
+		name       string
+		calls      []string
+		startFails bool
+		nextPoll   string
+		desired    string
+		wantReason string
+	}{
+		{name: "no second stop for the same poll", calls: []string{stopped}, desired: stopped,
+			wantReason: freqtradev1alpha1.ReasonStateChangePending},
+		{name: "another stop if the next poll still sees it running", calls: []string{stopped}, nextPoll: "running",
+			desired: stopped, wantReason: freqtradev1alpha1.ReasonStateChangeFailed},
+		{name: "confirmed by the next poll", calls: []string{stopped}, nextPoll: "stopped",
+			desired: stopped, wantReason: freqtradev1alpha1.ReasonAsExpected},
+		{name: "back to Running before the next poll: start it", calls: []string{stopped}, desired: running,
+			wantReason: freqtradev1alpha1.ReasonStateChangeFailed},
+		{name: "started again", calls: []string{stopped, running}, desired: running,
+			wantReason: freqtradev1alpha1.ReasonAsExpected},
+		{name: "the start failed: try again", calls: []string{stopped, running}, startFails: true, desired: running,
+			wantReason: freqtradev1alpha1.ReasonStateChangeFailed},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			scheme := newWorkloadStatusScheme(t)
+			tradeBot := newStateTestTradeBot("my-stopped-bot")
+			beta := betaMirrorOf(tradeBot)
+			beta.Status.Bot = polledBot("running", firstPoll)
+			beta.Status.Conditions = []metav1.Condition{{
+				Type: freqtradev1alpha1.ConditionBotReachable, Status: metav1.ConditionTrue,
+				Reason: freqtradev1alpha1.ReasonAsExpected, LastTransitionTime: firstPoll,
+			}}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tradeBot, beta).WithStatusSubresource(beta).Build()
+			r := &Reconciler{Client: c}
+			copyTradeBotStatusFromBeta(tradeBot, beta)
+
+			for _, state := range tt.calls {
+				url := srv.URL
+				if state == running && tt.startFails {
+					url += "/not-there"
+				}
+				if _, err := r.reconcileStateChange(ctx, tradeBot, botclient.New(url, "", ""), state); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			}
+			if tt.nextPoll != "" {
+				at := metav1.NewTime(firstPoll.Add(time.Minute))
+				tradeBot.Status.Bot = &freqtradev1alpha1.BotStatus{State: tt.nextPoll, LastPollTime: &at}
+			}
+			beta.Spec.State = tt.desired
+			if _, err := r.reconcileState(ctx, tradeBot, beta); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			cond := findStatusCondition(tradeBot.Status.Conditions, freqtradev1alpha1.ConditionStateReconciled)
+			if cond == nil || cond.Reason != tt.wantReason {
+				t.Errorf("expected StateReconciled with reason %s, got %+v", tt.wantReason, cond)
+			}
+		})
+	}
+}
+
+func TestStoppedBotPolled(t *testing.T) {
+	const stopped, running = freqtradev1beta1.TradeBotStateStopped, freqtradev1beta1.TradeBotStateRunning
+	first := metav1.NewTime(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC))
+	next := metav1.NewTime(first.Add(time.Minute))
+	const reachable, unreachable = metav1.ConditionTrue, metav1.ConditionFalse
+
+	for _, tt := range []struct {
+		name       string
+		spec       string
+		at         metav1.Time
+		reachable  metav1.ConditionStatus
+		state      string
+		reconciled string
+		want       bool
+	}{
+		{"seen running", stopped, next, reachable, "running", freqtradev1alpha1.ReasonAsExpected, true},
+		{"still running after a stop call", stopped, next, reachable, "running",
+			freqtradev1alpha1.ReasonStateChangePending, true},
+		{"running, but no new poll", stopped, first, reachable, "running",
+			freqtradev1alpha1.ReasonStateChangePending, false},
+		{"stop confirmed", stopped, next, reachable, "stopped", freqtradev1alpha1.ReasonStateChangePending, true},
+		{"still stopped", stopped, next, reachable, "stopped", freqtradev1alpha1.ReasonAsExpected, false},
+		{"no longer reachable", stopped, next, unreachable, "stopped", freqtradev1alpha1.ReasonAsExpected, true},
+		{"still unreachable", stopped, next, unreachable, "stopped", freqtradev1alpha1.ReasonBotUnreachable, false},
+		{"never reconciled", stopped, next, reachable, "stopped", "", true},
+		// These would start a bot that somebody stopped by hand.
+		{"should run, seen stopped", running, next, reachable, "stopped", freqtradev1alpha1.ReasonAsExpected, false},
+		{"should run, back after a restart", running, next, reachable, "stopped",
+			freqtradev1alpha1.ReasonBotUnreachable, false},
+		{"stored before spec.state existed", "", next, reachable, "stopped", freqtradev1alpha1.ReasonAsExpected, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			before := &freqtradev1beta1.TradeBot{Spec: freqtradev1beta1.TradeBotSpec{State: tt.spec}}
+			before.Status.Bot = polledBot("stopped", first)
+			after := before.DeepCopy()
+			after.Status.Bot = polledBot(tt.state, tt.at)
+			after.Status.Conditions = []metav1.Condition{
+				{Type: freqtradev1alpha1.ConditionBotReachable, Status: tt.reachable},
+			}
+			if tt.reconciled != "" {
+				status := metav1.ConditionFalse
+				if tt.reconciled == freqtradev1alpha1.ReasonAsExpected {
+					status = metav1.ConditionTrue
+				}
+				after.Status.Conditions = append(after.Status.Conditions, metav1.Condition{
+					Type: freqtradev1alpha1.ConditionStateReconciled, Status: status, Reason: tt.reconciled,
+				})
+			}
+			if got := stoppedBotPolled.Update(ctrlevent.UpdateEvent{ObjectOld: before, ObjectNew: after}); got != tt.want {
+				t.Errorf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// The poller doesn't run in this suite. These specs write what it would, the
+// way it does, and change nothing else.
+var _ = Describe("a poll result", func() {
+	const (
+		quiet          = 3 * time.Second
+		eventuallyPoll = 250 * time.Millisecond
+	)
+
+	// poll records that the bot was seen in state, or not reached at all.
+	poll := func(ctx context.Context, key types.NamespacedName, state string) {
+		GinkgoHelper()
+		tradeBot := &freqtradev1alpha1.TradeBot{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}}
+		Expect(patchTradeBotStatus(ctx, testReconciler.Client, tradeBot, func() {
+			// Stored in seconds, and these polls come faster than real ones.
+			at := metav1.Now()
+			if bot := tradeBot.Status.Bot; bot != nil && bot.LastPollTime != nil {
+				at = metav1.NewTime(bot.LastPollTime.Add(time.Minute))
+			}
+			fresh, reachable := &freqtradev1alpha1.BotStatus{State: state}, metav1.Condition{
+				Type: freqtradev1alpha1.ConditionBotReachable, Status: metav1.ConditionTrue,
+				Reason: freqtradev1alpha1.ReasonAsExpected,
+			}
+			if state == "" {
+				fresh, reachable = nil, unreachableCondition(
+					tradeBot, freqtradev1alpha1.ReasonConnectionRefused, errors.New("connection refused"))
+			}
+			tradeBot.Status.Bot = mergeBotStatus(tradeBot.Status.Bot, fresh, reachable, at)
+			meta.SetStatusCondition(&tradeBot.Status.Conditions, reachable)
+		})).To(Succeed())
+	}
+	stateReconciled := func(ctx context.Context, key types.NamespacedName) func(Gomega) string {
+		return func(g Gomega) string {
+			var tradeBot freqtradev1beta1.TradeBot
+			g.Expect(k8sClient.Get(ctx, key, &tradeBot)).To(Succeed())
+			cond := findStatusCondition(tradeBot.Status.Conditions, freqtradev1alpha1.ConditionStateReconciled)
+			g.Expect(cond).NotTo(BeNil())
+			return cond.Reason
+		}
+	}
+	// calls counts the start or stop calls. No bot answers in envtest, so each
+	// of them ends in an event that says it failed.
+	calls := func(ctx context.Context, key types.NamespacedName, action string) func(Gomega) int {
+		return func(g Gomega) int {
+			var events corev1.EventList
+			g.Expect(k8sClient.List(ctx, &events, client.InNamespace(key.Namespace))).To(Succeed())
+			n := 0
+			for _, e := range events.Items {
+				if e.InvolvedObject.Name == key.Name && strings.HasPrefix(e.Message, "Failed to "+action+" bot") {
+					n += int(max(e.Count, 1))
+				}
+			}
+			return n
+		}
+	}
+	setReady := func(ctx context.Context, key types.NamespacedName, ready int32, phase string) {
+		GinkgoHelper()
+		Eventually(func(g Gomega) {
+			var sts appsv1.StatefulSet
+			g.Expect(k8sClient.Get(ctx, key, &sts)).To(Succeed())
+			sts.Status.ReadyReplicas = ready
+			g.Expect(k8sClient.Status().Update(ctx, &sts)).To(Succeed())
+		}).Should(Succeed())
+		Eventually(func(g Gomega) string {
+			var tradeBot freqtradev1beta1.TradeBot
+			g.Expect(k8sClient.Get(ctx, key, &tradeBot)).To(Succeed())
+			return tradeBot.Status.Phase
+		}).WithPolling(eventuallyPoll).Should(Equal(phase))
+	}
+	setState := func(ctx context.Context, key types.NamespacedName, state string) {
+		GinkgoHelper()
+		Eventually(func(g Gomega) {
+			var tradeBot freqtradev1beta1.TradeBot
+			g.Expect(k8sClient.Get(ctx, key, &tradeBot)).To(Succeed())
+			tradeBot.Spec.State = state
+			g.Expect(k8sClient.Update(ctx, &tradeBot)).To(Succeed())
+		}).Should(Succeed())
+	}
+	createStoppedBot := func(ctx context.Context, name string) types.NamespacedName {
+		GinkgoHelper()
+		key := createRunningBot(ctx, name)
+		poll(ctx, key, "stopped")
+		setState(ctx, key, freqtradev1beta1.TradeBotStateStopped)
+		Eventually(stateReconciled(ctx, key)).WithPolling(eventuallyPoll).Should(Equal(freqtradev1alpha1.ReasonAsExpected))
+		return key
+	}
+
+	It("gets a stopped bot that runs again stopped, once per poll", func(ctx SpecContext) {
+		key := createStoppedBot(ctx, "polled-running")
+		// The pod restarts.
+		setReady(ctx, key, 0, "Pending")
+		setReady(ctx, key, 1, "Running")
+		Expect(calls(ctx, key, "stop")(Default)).To(BeZero())
+
+		poll(ctx, key, "running")
+		Eventually(calls(ctx, key, "stop")).WithPolling(eventuallyPoll).Should(Equal(1))
+		Eventually(stateReconciled(ctx, key)).WithPolling(eventuallyPoll).
+			Should(Equal(freqtradev1alpha1.ReasonStateChangeFailed))
+
+		By("reconciling it for another reason before the next poll")
+		setReady(ctx, key, 0, "Pending")
+		setReady(ctx, key, 1, "Running")
+		Consistently(calls(ctx, key, "stop")).WithTimeout(quiet).WithPolling(eventuallyPoll).Should(Equal(1))
+
+		poll(ctx, key, "running")
+		Eventually(calls(ctx, key, "stop")).WithPolling(eventuallyPoll).Should(Equal(2))
+		poll(ctx, key, "stopped")
+		Eventually(stateReconciled(ctx, key)).WithPolling(eventuallyPoll).Should(Equal(freqtradev1alpha1.ReasonAsExpected))
+	})
+
+	It("gets a stopped bot stopped that was unreachable first", func(ctx SpecContext) {
+		key := createStoppedBot(ctx, "polled-unreachable")
+		poll(ctx, key, "")
+		Eventually(stateReconciled(ctx, key)).WithPolling(eventuallyPoll).
+			Should(Equal(freqtradev1alpha1.ReasonBotUnreachable))
+		poll(ctx, key, "")
+		Consistently(calls(ctx, key, "stop")).WithTimeout(quiet).WithPolling(eventuallyPoll).Should(BeZero())
+
+		// Also when the v1alpha1 watch, which the spec comes from, is late.
+		testWatchGate.hold(&freqtradev1alpha1.TradeBot{})
+		poll(ctx, key, "running")
+		Eventually(calls(ctx, key, "stop")).WithPolling(eventuallyPoll).Should(Equal(1))
+	})
+
+	It("doesn't keep a bot stopped that is set back to Running before the next one", func(ctx SpecContext) {
+		key := createStoppedBot(ctx, "polled-back-to-running")
+		poll(ctx, key, "running")
+		Eventually(calls(ctx, key, "stop")).WithPolling(eventuallyPoll).Should(Equal(1))
+		setState(ctx, key, freqtradev1beta1.TradeBotStateRunning)
+		Eventually(calls(ctx, key, "start")).WithPolling(eventuallyPoll).Should(BeNumerically(">=", 1))
+	})
+
+	It("doesn't start a bot that somebody stopped by hand", func(ctx SpecContext) {
+		key := createRunningBot(ctx, "polled-by-hand")
+		for _, state := range []string{"running", "stopped", "", "stopped"} {
+			poll(ctx, key, state)
+			Consistently(calls(ctx, key, "start")).WithTimeout(quiet).WithPolling(eventuallyPoll).Should(BeZero())
+		}
+	})
+})
+
 // The remainder of this file covers the "never call an unreachable bot"
 // skip path (P4-4) against the real envtest suite - see this file's own
 // top comment for why that's the right layer for this specific case.
@@ -264,14 +544,12 @@ var _ = Describe("TradeBot state reconciliation (P4-4)", func() {
 	// It's outcome) would mean it never did.
 	//
 	// Status is set to reachable/running *before* spec.state changes,
-	// deliberately: TradeBot's own watch predicate
-	// (controllers/tradebot/setup.go) only re-triggers Reconcile on a
-	// generation or annotation change, never a status-only one (standard -
-	// metadata.generation itself only ever increments on a spec change),
-	// so a status-only write here would otherwise sit unobserved until
-	// whatever the *previous* pass's own RequeueAfter happens to fire, up
-	// to 15s later. Committing status first means the spec.state write's
-	// own immediate, watch-triggered reconcile already sees both at once.
+	// deliberately: for a bot that should be Running, a status-only write
+	// doesn't re-trigger Reconcile (controllers/tradebot/setup.go), so it
+	// would otherwise sit unobserved until whatever the *previous* pass's own
+	// RequeueAfter happens to fire, up to 15s later. Committing status first
+	// means the spec.state write's own immediate, watch-triggered reconcile
+	// already sees both at once. The specs above cover the other order.
 	It("re-attempts the call when a reachable bot's observed state no longer matches spec.state", func() {
 		ctx := context.Background()
 		strategy := newTestStrategy("state-mismatch-strategy")

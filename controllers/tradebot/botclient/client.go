@@ -228,10 +228,9 @@ func (c *Client) Start(ctx context.Context) error {
 }
 
 // Stop calls POST /api/v1/stop (P4-4). Freqtrade's own semantics: this
-// stops the trading loop (no new entries; any already-open trade is left
-// to exit on its own configured signals) - it does not close open
-// positions, which is exactly why this is safe to call unconditionally on
-// a mismatch rather than something that needs the human's judgment first.
+// stops the trading loop. It opens and closes no positions, and open trades
+// are left alone until the bot runs again: no exit signal, ROI or stoploss is
+// acted on, except for a stoploss order that is already on the exchange.
 func (c *Client) Stop(ctx context.Context) error {
 	return c.do(ctx, http.MethodPost, "/api/v1/stop", nil, nil)
 }

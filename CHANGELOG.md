@@ -21,6 +21,8 @@ tag as a starting point for the next section - a draft aid, not a substitute for
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-28
+
 **Before upgrading, look for `TradeBotConfig`s with `use_order_book: false` on Binance futures.** Their bots
 only run today because the operator wrote `true` instead (see below). With `false`, freqtrade refuses to start
 there: `Ticker pricing not available for Binance.` In freqtrade 2026.8 that goes for `binance` and `binanceusdm`
@@ -66,6 +68,19 @@ kubectl get tradebotconfigs -A -o json | \
   This fix doesn't restart bots that already have the right list.
 - A `TradeBot` that is created with the operator's finalizer already in its manifest and deleted right away no longer
   stays in `Terminating`.
+- A bot with `spec.state: Stopped` is stopped again after its pod restarts, as documented. The operator didn't
+  notice that the bot was back, so one with `initial_state: running` went on trading, while `StateReconciled` still
+  said `True`. Now the first poll that finds it running gets it stopped, and again once per poll until it stays
+  stopped. It trades until that poll, see [Bot state control](docs/usage.md#bot-state-control). The upgrade also stops
+  the ones that are trading now. The docs said that a stopped bot still closes its open trades. It doesn't, because
+  freqtrade leaves them alone until the bot runs again.
+  Bots that should be `Running` are treated as before, also when you stopped one by hand: the operator starts it
+  again whenever it next reconciles it, for example after a restart of the operator.
+- A `TradeBot` with `spec.state: Stopped` can be changed and started again. The webhook refuses `v1alpha1` writes to
+  such a bot, because they would set it back to `Running`, but it refused `v1beta1` writes as well. So `Running` was
+  denied like any other change, and a bot created as `Stopped` never got a pod, because the operator couldn't add
+  its finalizer. After the upgrade such a bot gets its pod. A `v1beta1` change that a GitOps tool has kept retrying
+  goes through too, and if it says `Running`, the bot starts trading.
 
 ## [0.1.2] - 2026-12-23
 
@@ -254,7 +269,8 @@ First tagged release.
   left in place as unreachable code.
 - Debug-oriented banner logging, full spec dumps, and stray `fmt.Println` calls from the reconcilers.
 
-[Unreleased]: https://github.com/ark-sys/freqtrade-operator/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/ark-sys/freqtrade-operator/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/ark-sys/freqtrade-operator/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/ark-sys/freqtrade-operator/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/ark-sys/freqtrade-operator/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/ark-sys/freqtrade-operator/releases/tag/v0.1.0
