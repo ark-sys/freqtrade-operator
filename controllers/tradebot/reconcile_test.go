@@ -136,6 +136,7 @@ func TestReconcile_LeavesResourcesAloneOnceDeleted(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
 		live        func(*freqtradev1beta1.TradeBot) *freqtradev1beta1.TradeBot
+		liveErr     error
 		wantApplied bool
 	}{
 		{
@@ -152,6 +153,11 @@ func TestReconcile_LeavesResourcesAloneOnceDeleted(t *testing.T) {
 			return b
 		}},
 		{name: "gone", live: func(*freqtradev1beta1.TradeBot) *freqtradev1beta1.TradeBot { return nil }},
+		{
+			name:    "unknown",
+			live:    func(b *freqtradev1beta1.TradeBot) *freqtradev1beta1.TradeBot { return b },
+			liveErr: apierrors.NewTooManyRequests("busy", 1),
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			scheme := newWorkloadStatusScheme(t)
@@ -177,15 +183,27 @@ func TestReconcile_LeavesResourcesAloneOnceDeleted(t *testing.T) {
 					},
 				}).
 				Build()
-			apiServer := fake.NewClientBuilder().WithScheme(scheme)
+			apiServer := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object,
+					opts ...client.GetOption) error {
+					if tt.liveErr != nil {
+						return tt.liveErr
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			})
 			if live := tt.live(tradeBotBeta.DeepCopy()); live != nil {
 				apiServer.WithObjects(live)
 			}
 			r := &Reconciler{Client: c, APIReader: apiServer.Build(), Scheme: scheme}
 
 			key := client.ObjectKeyFromObject(tradeBot)
-			if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
-				t.Fatalf("unexpected error: %v", err)
+			result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+			if (err != nil) != (tt.liveErr != nil) {
+				t.Fatalf("got err=%v, want an error: %v", err, tt.liveErr != nil)
+			}
+			if err == nil && !tt.wantApplied && result.RequeueAfter == 0 {
+				t.Error("expected another look later")
 			}
 			var pvc corev1.PersistentVolumeClaim
 			if err := c.Get(ctx, client.ObjectKeyFromObject(&orphaned), &pvc); err != nil {
