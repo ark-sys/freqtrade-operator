@@ -64,6 +64,8 @@ kubectl get tradebotconfigs -A -o json | \
   and so does the upgrade. Its config changes with that: under `spec.updateStrategy: Auto` the bot restarts
   once, under `Manual` it reports `ConfigDrift`, and the new `CORS_origins` apply once its pod restarts.
   This fix doesn't restart bots that already have the right list.
+- A `TradeBot` that is created with the operator's finalizer already in its manifest and deleted right away no longer
+  stays in `Terminating`.
 
 ## [0.1.2] - 2026-12-23
 
