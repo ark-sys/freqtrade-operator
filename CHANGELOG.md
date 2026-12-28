@@ -21,7 +21,41 @@ tag as a starting point for the next section - a draft aid, not a substitute for
 
 ## [Unreleased]
 
+**Before upgrading, look for `TradeBotConfig`s with `use_order_book: false` on Binance futures.** Their bots
+only run today because the operator wrote `true` instead (see below). With `false`, freqtrade refuses to start
+there: `Ticker pricing not available for Binance.` In freqtrade 2026.8 that goes for `binance` and `binanceusdm`
+with `trading_mode: futures`, and for `modetrade`. Under `spec.updateStrategy: Auto` the upgrade itself takes such
+a bot down, under `Manual` the next restart of its pod does. A new `Backtest` with such a config fails as well.
+
+Set `use_order_book: true` in both `entry_pricing` and `exit_pricing` before you upgrade. The bot runs with that
+today, so it doesn't restart. Removing the field is not enough, because freqtrade takes a missing one as `false`.
+This lists every config that says `false`, with its exchange and trading mode:
+
+```bash
+kubectl get tradebotconfigs -A -o json | \
+  jq -r '.items[] | select([.spec.entry_pricing, .spec.exit_pricing] | any(.use_order_book == false)) | "\(.metadata.namespace)/\(.metadata.name): \(.spec.exchange.name) \(.spec.bot.trading_mode // "spot")"'
+```
+
 ### Fixed
+- `use_order_book: false` in a `TradeBotConfig`'s `entry_pricing` or `exit_pricing` is rendered as `false`.
+  It came out as `true`, so the bot priced its orders off the order book although it was told not to. Only
+  configs that set it to `false` change. Under `spec.updateStrategy: Auto` their bots restart once. Under
+  `Manual` they report `ConfigDrift` and keep the old pricing until their pod restarts, for whatever reason.
+  The condition stays `True` after that restart. It clears when you set `spec.updateStrategy: Auto`, which
+  restarts the bot itself. `order_book_top` is still written next to `false`, and freqtrade ignores it then.
+- `freqtrade.io/preserve-data: "true"` on a `TradeBot` and `spec.results.retentionPolicy: Retain` on a
+  `Backtest` now keep the PVC when the object is deleted in the foreground (`kubectl delete
+  --cascade=foreground`, and the way GitOps tools often delete). The PVC had an owner reference until the
+  finalizer removed it, but a foreground deletion starts with everything that has one, so the data was
+  gone by then. A PVC to keep no longer has an owner reference at all. The upgraded operator removes the
+  ones earlier versions set as soon as it starts, without restarting any bot. Removing the annotation sets
+  the reference again as soon as the bot's config renders. Delete the bot before that, and the PVC stays
+  behind for you to delete, see [Production checklist](docs/operations.md#production-checklist).
+- `kubectl delete --cascade=orphan` on a `TradeBot` leaves its PVC, `StatefulSet` and the rest behind. Now and
+  then the operator took a bot for a live one while Kubernetes was already detaching them, attached them again,
+  and they were deleted with the bot. The operator now checks for a deletion before it applies anything. If it
+  is working on the bot at the very moment you delete it, for example because you just changed it, that can still
+  happen. Use `freqtrade.io/preserve-data: "true"` for data you need.
 - A new, changed or deleted `FreqUI` always reaches the `TradeBot`s it references. If the event came a
   moment before the operator's list of `FreqUI`s was up to date, a running bot was reconciled with the old
   list and then left alone. Its `NetworkPolicy` and `CORS_origins` lacked the new `FreqUI`, or kept a

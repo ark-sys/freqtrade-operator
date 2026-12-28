@@ -102,6 +102,7 @@ and restarting a bot that's holding open positions is a decision this operator w
   kubectl rollout restart statefulset/<name> -n <namespace>
   ```
   (or set `spec.updateStrategy: Auto`, which the operator applies itself, clearing `ConfigDrift` in the process).
+  After `rollout restart` the bot runs the new config, but `ConfigDrift` stays `True`.
 - **`Auto`.** The operator writes the new config's hash onto the StatefulSet's pod template annotations itself, and
   Kubernetes' own rolling update carries out the restart - no `ConfigDrift` ever appears, since the operator keeps the
   template current on its own.

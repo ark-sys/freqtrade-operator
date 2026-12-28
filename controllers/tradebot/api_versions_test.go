@@ -112,7 +112,10 @@ func TestReconcile_ReadsTheVersionItWatches(t *testing.T) {
 				return nil
 			},
 		}).Build()
-	r := &Reconciler{Client: c, Scheme: scheme}
+	// Reads through the APIReader aren't recorded: they go past the cache, so
+	// they need no watch.
+	apiServer := fake.NewClientBuilder().WithScheme(scheme).WithObjects(beta.DeepCopy()).Build()
+	r := &Reconciler{Client: c, APIReader: apiServer, Scheme: scheme}
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(tradeBot)}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -310,7 +313,8 @@ func TestReconcile_LooksAgainWhenTheV1beta1CacheIsBehind(t *testing.T) {
 		DeletionTimestamp: &metav1.Time{Time: time.Now()}, Finalizers: []string{BotFinalizer},
 	}}
 	scheme := newWorkloadStatusScheme(t)
-	r := &Reconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(tradeBot).Build(), Scheme: scheme}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tradeBot).Build()
+	r := &Reconciler{Client: c, APIReader: c, Scheme: scheme}
 
 	result, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(tradeBot)})
 	if err != nil || result.RequeueAfter == 0 {

@@ -62,6 +62,10 @@ func (r *Reconciler) fetchReferencedResources(
 // reconcileOutcome carries what Reconcile's single final PatchStatus call
 // needs from reconcileResources.
 type reconcileOutcome struct {
+	// beingDeleted is whether nothing was applied, because the TradeBot is
+	// being deleted and the cache doesn't know yet. The other fields are
+	// empty then.
+	beingDeleted bool
 	// appliedConfigHash is sha256(config.json + strategy script)[:16] for
 	// the config just rendered into the Secret - TradeBotStatus.AppliedConfigHash
 	// always reflects it.
@@ -76,6 +80,18 @@ type reconcileOutcome struct {
 	// Always false under spec.updateStrategy: Auto, which keeps the
 	// template current itself.
 	configDrift bool
+}
+
+// applyUserDataPVC applies the bot's PVC, owned by the TradeBot unless its
+// data is to be preserved. Once the annotation is gone, the next apply sets
+// the reference again.
+func (r *Reconciler) applyUserDataPVC(
+	ctx context.Context, tradeBot *freqtradev1alpha1.TradeBot, pvc *corev1.PersistentVolumeClaim,
+) error {
+	if preservesData(tradeBot) {
+		return shared.ApplyUnowned(ctx, r.Client, pvc)
+	}
+	return shared.Apply(ctx, r.Client, tradeBot, pvc)
 }
 
 // reconcileResources creates or updates all resources needed by the TradeBot.
@@ -95,6 +111,15 @@ func (r *Reconciler) reconcileResources(
 
 	logger := log.FromContext(ctx)
 	logger.V(2).Info("Reconciling resources for TradeBot", "name", tradeBot.Name)
+
+	// Right before the first apply, so that as little time as possible is left
+	// for a deletion to come in between.
+	if deleted, err := r.deletedMeanwhile(ctx, tradeBot); err != nil {
+		return reconcileOutcome{}, fmt.Errorf("failed to check whether the TradeBot is being deleted: %w", err)
+	} else if deleted {
+		logger.V(1).Info("TradeBot is being deleted, leaving its resources alone", "name", tradeBot.Name)
+		return reconcileOutcome{beingDeleted: true}, nil
+	}
 
 	outcome := reconcileOutcome{appliedConfigHash: computeConfigHash(configData, strategy.Spec.Script)}
 
@@ -119,7 +144,7 @@ func (r *Reconciler) reconcileResources(
 	// rejected), so an attempted shrink surfaces as a normal apply error
 	// here rather than the previous silent no-op.
 	pvc := resources.BuildUserDataPVC(*tradeBot)
-	if err := shared.Apply(ctx, r.Client, tradeBot, &pvc); err != nil {
+	if err := r.applyUserDataPVC(ctx, tradeBot, &pvc); err != nil {
 		logger.Error(err, "Failed to apply PVC")
 		return outcome, fmt.Errorf("failed to apply PVC: %w", err)
 	}

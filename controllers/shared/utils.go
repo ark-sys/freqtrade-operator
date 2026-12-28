@@ -3,8 +3,11 @@ package shared
 import (
 	"context"
 	"fmt"
+	"slices"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -99,9 +102,39 @@ func Apply(ctx context.Context, c client.Client, owner, obj client.Object) error
 // controller's shared, namespace-wide sidecar ServiceAccount/Role/
 // RoleBinding (P6-2): owning it by whichever Backtest happened to create
 // it first would cascade-delete it out from under every other Backtest in
-// the namespace the moment that one is deleted.
+// the namespace the moment that one is deleted. A PVC its user asked to
+// keep is the other case, see ReleasePVC.
 func ApplyUnowned(ctx context.Context, c client.Client, obj client.Object) error {
 	return applyServerSide(ctx, c, obj)
+}
+
+// ReleasePVC drops owner's reference from the PVC called name, if there is
+// one, so that deleting owner leaves the PVC behind. A finalizer is too late
+// for that: under foreground deletion the garbage collector deletes
+// everything that references owner right away, and a deletion can't be taken
+// back. So a PVC to keep must not have the reference in the first place.
+//
+// ApplyUnowned does most of it: server-side apply removes a reference that
+// Apply set earlier and this field manager no longer mentions. What's left
+// for this is a reference another field manager set as well, and a reconcile
+// that fails before it gets to the PVC.
+//
+// The patch names the one reference to delete, so it can't conflict with a
+// concurrent write or undo it.
+func ReleasePVC(ctx context.Context, c client.Client, owner client.Object, name string) error {
+	var pvc corev1.PersistentVolumeClaim
+	if err := c.Get(ctx, client.ObjectKey{Namespace: owner.GetNamespace(), Name: name}, &pvc); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	isOwner := func(ref metav1.OwnerReference) bool { return ref.UID == owner.GetUID() }
+	if !slices.ContainsFunc(pvc.OwnerReferences, isOwner) {
+		return nil
+	}
+	// Not client.StrategicMergeFrom: when ours is the only reference in the
+	// cached PVC, that makes it "ownerReferences": null, which deletes every
+	// reference there is by now.
+	patch := fmt.Sprintf(`{"metadata":{"ownerReferences":[{"$patch":"delete","uid":%q}]}}`, owner.GetUID())
+	return client.IgnoreNotFound(c.Patch(ctx, &pvc, client.RawPatch(types.StrategicMergePatchType, []byte(patch))))
 }
 
 func applyServerSide(ctx context.Context, c client.Client, obj client.Object) error {

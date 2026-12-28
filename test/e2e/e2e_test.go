@@ -110,7 +110,8 @@ var _ = Describe("Manager", Ordered, ContinueOnFailure, func() {
 		_, _ = utils.Run(cmd)
 
 		// tradingNamespace is shared by tradeBotDryRunContext/backtestContext/webhookRejectionContext/
-		// upgradeContext (test/e2e/{tradebot,backtest,webhook,upgrade}_test.go), each of which
+		// preserveDataContext/upgradeContext
+		// (test/e2e/{tradebot,backtest,webhook,preserve_data,upgrade}_test.go), each of which
 		// creates it if missing rather than assuming another Context already did - cleaned up once
 		// here, centrally, rather than in any one of them, so whichever Context runs last doesn't
 		// leave it behind for good with nothing left in the suite to delete it.
@@ -309,12 +310,13 @@ var _ = Describe("Manager", Ordered, ContinueOnFailure, func() {
 	})
 
 	// P5-3: real trading-resource scenarios, sharing this Describe's already-deployed operator.
-	// Each lives in its own file (test/e2e/{tradebot,backtest,webhook,upgrade}_test.go) and
+	// Each lives in its own file (test/e2e/{tradebot,backtest,webhook,preserve_data,upgrade}_test.go) and
 	// contributes its own nested Ordered Context, rather than growing this file indefinitely.
 	exchangeReachabilityContext()
 	tradeBotDryRunContext()
 	backtestContext()
 	webhookRejectionContext()
+	preserveDataContext()
 	upgradeContext()
 	frequiGatewayContext()
 })

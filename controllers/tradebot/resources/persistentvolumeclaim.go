@@ -1,11 +1,27 @@
 package resources
 
 import (
+	"strings"
+
 	freqtradev1alpha1 "github.com/ark-sys/freqtrade-operator/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
+
+const userDataPVCSuffix = "-user-data"
+
+// UserDataPVCName is the name of the PVC BuildUserDataPVC creates.
+func UserDataPVCName(tradeBotName string) string {
+	return tradeBotName + userDataPVCSuffix
+}
+
+// TradeBotNameForPVC is the reverse of UserDataPVCName. ok is false for a
+// PVC that can't be a TradeBot's.
+func TradeBotNameForPVC(pvcName string) (name string, ok bool) {
+	name, ok = strings.CutSuffix(pvcName, userDataPVCSuffix)
+	return name, ok && name != ""
+}
 
 // mergePVCSpecOverrides merges user overrides from App.PVCSpec into the default PVC spec.
 func mergePVCSpecOverrides(
@@ -61,7 +77,7 @@ func BuildUserDataPVC(tradeBot freqtradev1alpha1.TradeBot) corev1.PersistentVolu
 
 	return corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:        tradeBot.Name + "-user-data",
+			Name:        UserDataPVCName(tradeBot.Name),
 			Namespace:   tradeBot.Namespace,
 			Annotations: annotations,
 			Labels:      labels,
