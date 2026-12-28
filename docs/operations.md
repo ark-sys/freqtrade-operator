@@ -72,7 +72,15 @@ sections above:
   `freqtrade.io/preserved-at`. If you add the annotation just before deleting a bot, wait until
   `kubectl get pvc <tradebot-name>-user-data -o jsonpath='{.metadata.ownerReferences}'` prints nothing. A new
   `TradeBot` of the same name picks the PVC up, trade history included. Annotate that one too if the data should
-  outlive it as well: without the annotation it owns the PVC, and takes it along when deleted.
+  outlive it as well: without the annotation it owns the PVC as soon as its config renders, and takes it along when
+  deleted, whatever an earlier bot left on it. The same goes for a bot you remove the annotation from. Until its config
+  has rendered once more, which takes a moment and needs a valid one, the PVC has no owner reference: if you delete the
+  bot before that, the PVC stays behind. Delete it yourself if you don't need it, or the next bot of that name starts on
+  the old trades.
+  Don't remove the owner reference by hand instead. A running bot sets it again. The annotation also works on a bot that
+  is already being deleted, as long as the PVC is still there and isn't being deleted itself.
+  A bot deleted with `--cascade=orphan` leaves its PVC behind like everything else. If you changed the bot just before,
+  give the operator a few seconds first: a change it is still working on can get some of it deleted after all.
 - **Monitoring.** At minimum, alert on `freqtrade_bot_up == 0` (see [Bot introspection](monitoring.md#bot-introspection)) - it's
   the one signal that means "this bot has gone quiet and the operator can no longer confirm what it's doing."
   `freqtrade_operator_reconcile_errors_total` and the operator's own liveness/readiness are worth a second alert
