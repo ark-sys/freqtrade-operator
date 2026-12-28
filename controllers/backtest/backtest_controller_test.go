@@ -13,10 +13,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	freqtradev1alpha1 "github.com/ark-sys/freqtrade-operator/api/v1alpha1"
 	freqtradev1beta1 "github.com/ark-sys/freqtrade-operator/api/v1beta1"
+	"github.com/ark-sys/freqtrade-operator/controllers/backtest/resources"
+	"github.com/ark-sys/freqtrade-operator/controllers/shared"
 )
 
 const testNamespace = "default"
@@ -274,6 +277,73 @@ var _ = Describe("Backtest controller", func() {
 				g.Expect(sidecar.RestartPolicy).NotTo(BeNil())
 				g.Expect(*sidecar.RestartPolicy).To(Equal(corev1.ContainerRestartPolicyAlways))
 				g.Expect(sidecar.Image).To(Equal("test-operator-image:latest"))
+			}, eventuallyTimeout, eventuallyPoll).Should(Succeed())
+		})
+	})
+
+	// envtest runs no garbage collector, so these check what it would go by:
+	// whether the PVC references the Backtest while that is being deleted.
+	Describe("spec.results.retentionPolicy", func() {
+		createWithJob := func(name, retentionPolicy string) *freqtradev1beta1.Backtest {
+			GinkgoHelper()
+			ctx := context.Background()
+			strategy := newTestStrategy(name)
+			config := newTestTradeBotConfig(name)
+			Expect(k8sClient.Create(ctx, strategy)).To(Succeed())
+			Expect(k8sClient.Create(ctx, config)).To(Succeed())
+			backtest := newTestBacktest(name, strategy.Name, config.Name)
+			backtest.Spec.Results = &freqtradev1beta1.ResultsSpec{RetentionPolicy: retentionPolicy}
+			Expect(k8sClient.Create(ctx, backtest)).To(Succeed())
+			// The Job is applied after the PVC, so the PVC exists from here on.
+			Eventually(func() error {
+				return k8sClient.Get(ctx, client.ObjectKeyFromObject(backtest), &batchv1.Job{})
+			}, eventuallyTimeout, eventuallyPoll).Should(Succeed())
+			return backtest
+		}
+		resultsPVC := func(g Gomega, backtest *freqtradev1beta1.Backtest) *corev1.PersistentVolumeClaim {
+			var pvc corev1.PersistentVolumeClaim
+			key := types.NamespacedName{Name: resources.ResultsPVCName(backtest.Name), Namespace: testNamespace}
+			g.Expect(k8sClient.Get(context.Background(), key, &pvc)).To(Succeed())
+			return &pvc
+		}
+
+		It("Delete: the results PVC is owned by the Backtest", func() {
+			backtest := createWithJob("run-bt-policy-delete", "Delete")
+			refs := resultsPVC(Default, backtest).OwnerReferences
+			Expect(refs).To(HaveLen(1))
+			Expect(refs[0].UID).To(Equal(backtest.UID))
+		})
+
+		It("Retain: the results PVC never has an owner reference, and is marked on deletion", func() {
+			ctx := context.Background()
+			backtest := createWithJob("run-bt-policy-retain", "Retain")
+			Expect(resultsPVC(Default, backtest).OwnerReferences).To(BeEmpty())
+
+			Expect(k8sClient.Delete(ctx, backtest)).To(Succeed())
+			Eventually(func() bool {
+				return errors.IsNotFound(
+					k8sClient.Get(ctx, client.ObjectKeyFromObject(backtest), &freqtradev1beta1.Backtest{}))
+			}, eventuallyTimeout, eventuallyPoll).Should(BeTrue())
+			pvc := resultsPVC(Default, backtest)
+			Expect(pvc.Annotations).To(HaveKeyWithValue("freqtrade.io/preserved-from", backtest.Name))
+			Expect(pvc.Annotations).To(HaveKey("freqtrade.io/preserved-at"))
+		})
+
+		// The Job exists already, so reconcileResources doesn't get as far as
+		// the PVC anymore - the state every Backtest is in after an upgrade.
+		It("Retain: drops the owner reference an operator up to v0.1.2 set", func() {
+			ctx := context.Background()
+			backtest := createWithJob("run-bt-policy-upgrade", "Retain")
+
+			pvc := resources.BuildResultsPVC(*backtest)
+			Expect(shared.Apply(ctx, k8sClient, backtest, &pvc)).To(Succeed())
+			Expect(pvc.OwnerReferences).To(HaveLen(1), "sanity check: the PVC must have the reference to begin with")
+
+			// Stands in for the upgraded operator starting up, which reconciles every Backtest once.
+			Eventually(func(g Gomega) {
+				_, err := testReconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(backtest)})
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(resultsPVC(g, backtest).OwnerReferences).To(BeEmpty())
 			}, eventuallyTimeout, eventuallyPoll).Should(Succeed())
 		})
 	})

@@ -6,11 +6,14 @@ import (
 
 	freqtradev1alpha1 "github.com/ark-sys/freqtrade-operator/api/v1alpha1"
 	freqtradev1beta1 "github.com/ark-sys/freqtrade-operator/api/v1beta1"
+	"github.com/ark-sys/freqtrade-operator/controllers/tradebot/resources"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
@@ -78,6 +81,47 @@ func TestReconcile_MissingReference(t *testing.T) {
 				t.Errorf("expected no StatefulSet to be created, got err=%v", err)
 			}
 		})
+	}
+}
+
+// TestReconcile_ReleasesPreservedPVCOfABrokenBot: a bot that can't be
+// reconciled any further is still one whose data has to survive its deletion.
+// Here its Strategy is gone, and the PVC has the owner reference an operator
+// up to v0.1.2 set.
+func TestReconcile_ReleasesPreservedPVCOfABrokenBot(t *testing.T) {
+	scheme := newWorkloadStatusScheme(t)
+	tradeBot := &freqtradev1alpha1.TradeBot{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "my-bot", Namespace: "trading", UID: "bot-uid", Finalizers: []string{BotFinalizer},
+			Annotations: map[string]string{preserveDataAnnotation: "true"},
+		},
+		Spec: freqtradev1alpha1.TradeBotSpec{Strategy: "does-not-exist", Config: "does-not-exist"},
+	}
+	pvc := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: resources.UserDataPVCName(tradeBot.Name), Namespace: tradeBot.Namespace,
+			OwnerReferences: []metav1.OwnerReference{
+				{APIVersion: "freqtrade.io/v1alpha1", Kind: "TradeBot", Name: tradeBot.Name, UID: tradeBot.UID},
+			},
+		},
+	}
+	tradeBotBeta := betaMirrorOf(tradeBot)
+	c := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(tradeBot, tradeBotBeta, pvc).
+		WithStatusSubresource(tradeBot, tradeBotBeta).
+		Build()
+	r := &Reconciler{Client: c, Scheme: scheme}
+
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(tradeBot)}
+	if _, err := r.Reconcile(context.Background(), req); err == nil {
+		t.Fatal("sanity check: expected the missing references to fail the reconcile")
+	}
+	var got corev1.PersistentVolumeClaim
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(pvc), &got); err != nil {
+		t.Fatalf("failed to get PVC: %v", err)
+	}
+	if len(got.OwnerReferences) != 0 {
+		t.Errorf("expected the owner reference gone, got %+v", got.OwnerReferences)
 	}
 }
 

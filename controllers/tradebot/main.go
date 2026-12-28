@@ -166,7 +166,7 @@ func keys(m map[string]string) []string {
 // P2-1) - it's a distinct RBAC verb, so replacing the old Update-based
 // ApplyX functions meant replacing this too. update survives only where
 // finalizers.go still calls the plain client Update directly (scaling the
-// StatefulSet to zero, stripping owner refs off a preserved PVC).
+// StatefulSet to zero, marking a preserved PVC).
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;patch
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;patch
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;update;patch
@@ -265,6 +265,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			"Finalizer added, returning to avoid further processing until update is processed", "name", tradeBot.Name,
 		)
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+	}
+
+	// 3.2. Keep a preserved PVC out of the garbage collector's reach
+	if err := r.releasePreservedPVC(ctx, &tradeBot); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	// 3.5. Reject Job mode outright (P6-4): TradeBot is trade-only now that

@@ -100,6 +100,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
 
+	if err := r.releaseRetainedResults(ctx, &backtest); err != nil {
+		return ctrl.Result{}, err
+	}
+
 	jobName, err := r.reconcileResources(ctx, &backtest)
 	if err != nil {
 		reason := freqtradev1beta1.ReasonReconcileError

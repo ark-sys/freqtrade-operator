@@ -4,9 +4,9 @@ metadata:
   name: btc-trader
   namespace: freqtrade-example
   annotations:
-    # Keeps this TradeBot's trades-database PVC around (owner ref stripped) if this TradeBot is
-    # ever deleted, instead of letting the finalizer garbage-collect it - see the README's
-    # "Config Secret backups" section for the full story on what this does and doesn't protect.
+    # Keeps this TradeBot's trades-database PVC around if this TradeBot is ever deleted, by
+    # leaving out the owner reference it would be garbage-collected by - see "Keeping the data
+    # of a deleted bot" in docs/operations.md for what this does and doesn't protect.
     freqtrade.io/preserve-data: "true"
 spec:
   # TradeBotConfig/Strategy now have their own v1beta1 too (this example's config.yaml/

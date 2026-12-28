@@ -14,25 +14,27 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
-// finalizeBacktest handles spec.results.retentionPolicy: Retain by
-// stripping the results PVC's owner reference before the Backtest itself
-// is removed, so the API server's normal owner-ref garbage collection
-// leaves it behind - the same pattern controllers/tradebot/finalizers.go
-// uses for freqtrade.io/preserve-data, generalized here into the CRD's own
-// typed field rather than an annotation, since RetentionPolicy is a
-// first-class, immutable-at-creation spec choice for a Backtest (D1),
-// unlike TradeBot's opt-in-per-deletion annotation. Unlike TradeBot's
+// finalizeBacktest handles spec.results.retentionPolicy: Retain by marking
+// the results PVC with where it came from, and stripping the Backtest's
+// owner reference if it's still there. Normally it isn't: a PVC to retain
+// never gets one (applyResultsPVC), and one an older operator set is dropped
+// as soon as this one reconciles (releaseRetainedResults). Only a Backtest
+// deleted in between still has it here. The same pattern
+// controllers/tradebot/finalizers.go uses for freqtrade.io/preserve-data,
+// generalized here into the CRD's own typed field rather than an annotation,
+// since RetentionPolicy is a first-class, immutable-at-creation spec choice
+// for a Backtest (D1), unlike TradeBot's opt-in annotation. Unlike TradeBot's
 // finalizer, there is no live workload to scale down first - a Backtest's
 // Job either already finished or is safe to let cascade-delete along with
 // everything else - so this always completes in one pass.
 func (r *Reconciler) finalizeBacktest(ctx context.Context, backtest *freqtradev1beta1.Backtest) error {
 	logger := log.FromContext(ctx)
 
-	if resources.ResultsRetentionPolicy(backtest) != "Retain" {
+	if !retainsResults(backtest) {
 		return nil
 	}
 
-	pvcName := backtest.Name + "-results"
+	pvcName := resources.ResultsPVCName(backtest.Name)
 	var pvc corev1.PersistentVolumeClaim
 	key := types.NamespacedName{Name: pvcName, Namespace: backtest.Namespace}
 	if err := r.Get(ctx, key, &pvc); err != nil {

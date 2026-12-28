@@ -27,6 +27,13 @@ tag as a starting point for the next section - a draft aid, not a substitute for
   configs that set it to `false` change: their bots restart once under `spec.updateStrategy: Auto`, and
   report `ConfigDrift` until you restart them under `Manual`. `order_book_top` is still written next to it;
   freqtrade ignores it when `use_order_book` is `false`.
+- `freqtrade.io/preserve-data: "true"` on a `TradeBot` and `spec.results.retentionPolicy: Retain` on a
+  `Backtest` now keep the PVC when the object is deleted in the foreground (`kubectl delete
+  --cascade=foreground`, and the way GitOps tools often delete). The PVC had an owner reference until the
+  finalizer removed it, but a foreground deletion starts with everything that has one, so the data was
+  gone by then. A PVC to keep no longer has an owner reference at all. The upgraded operator removes the
+  ones earlier versions set as soon as it starts, without restarting any bot. Removing the annotation sets
+  the reference again.
 
 ## [0.1.2] - 2026-12-23
 

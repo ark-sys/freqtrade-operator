@@ -107,3 +107,14 @@ func quantityPtr(s string) *resource.Quantity {
 	q := resource.MustParse(s)
 	return &q
 }
+
+func TestTradeBotNameForPVC(t *testing.T) {
+	if got, ok := TradeBotNameForPVC(UserDataPVCName("my-bot")); !ok || got != "my-bot" {
+		t.Errorf("expected my-bot back, got %q, ok=%v", got, ok)
+	}
+	for _, name := range []string{"my-run-results", "-user-data", "my-bot-user-data-old"} {
+		if got, ok := TradeBotNameForPVC(name); ok {
+			t.Errorf("expected %q not to belong to a TradeBot, got %q", name, got)
+		}
+	}
+}

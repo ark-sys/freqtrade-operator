@@ -5,14 +5,17 @@ import (
 
 	freqtradev1alpha1 "github.com/ark-sys/freqtrade-operator/api/v1alpha1"
 	"github.com/ark-sys/freqtrade-operator/controllers/shared"
+	"github.com/ark-sys/freqtrade-operator/controllers/tradebot/resources"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 const (
@@ -35,6 +38,18 @@ func indexTradeBotRef(mgr ctrl.Manager, field string, get func(*freqtradev1alpha
 			}
 			return nil
 		})
+}
+
+// tradeBotForPVC maps a user-data PVC to its TradeBot by name. Owns() can't:
+// it goes by the owner reference, which a preserved PVC doesn't have. A PVC
+// that only happens to have such a name costs one lookup of a TradeBot that
+// doesn't exist.
+func tradeBotForPVC(_ context.Context, pvc client.Object) []reconcile.Request {
+	name, ok := resources.TradeBotNameForPVC(pvc.GetName())
+	if !ok {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: name, Namespace: pvc.GetNamespace()}}}
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -80,7 +95,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Secret{}, builder.WithPredicates(ownedResourceChanged)).
 		Owns(&corev1.ConfigMap{}, builder.WithPredicates(ownedResourceChanged)).
 		Owns(&corev1.Service{}, builder.WithPredicates(ownedResourceChanged)).
-		Owns(&corev1.PersistentVolumeClaim{}, builder.WithPredicates(ownedResourceChanged)).
+		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(tradeBotForPVC),
+			builder.WithPredicates(ownedResourceChanged)).
 		Owns(&appsv1.StatefulSet{}, builder.WithPredicates(ownedResourceChanged)).
 		WithOptions(controller.Options{MaxConcurrentReconciles: maxReconciles}).
 		Complete(r)

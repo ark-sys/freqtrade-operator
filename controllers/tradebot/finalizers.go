@@ -6,6 +6,7 @@ import (
 	"time"
 
 	freqtradev1alpha1 "github.com/ark-sys/freqtrade-operator/api/v1alpha1"
+	"github.com/ark-sys/freqtrade-operator/controllers/tradebot/resources"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -28,6 +29,14 @@ const defaultFinalizerGracePeriod = 2 * time.Minute
 func (r *Reconciler) finalizeTradeBot(ctx context.Context, tradeBot *freqtradev1alpha1.TradeBot) (bool, error) {
 	logger := log.FromContext(ctx)
 	logger.V(1).Info("Finalizing TradeBot", "name", tradeBot.Name)
+
+	// Reconcile has normally done this long before the deletion. If it hasn't,
+	// because the annotation came right before it, waiting for the scale-down
+	// would leave the PVC to a foreground deletion in the meantime.
+	if err := r.releasePreservedPVC(ctx, tradeBot); err != nil {
+		logger.Error(err, "Failed to release the preserved PVC, but continuing cleanup")
+		// Don't block deletion on PVC issues.
+	}
 
 	var sts appsv1.StatefulSet
 	stsName := types.NamespacedName{Name: tradeBot.Name, Namespace: tradeBot.Namespace}
@@ -60,6 +69,11 @@ func (r *Reconciler) finalizeTradeBot(ctx context.Context, tradeBot *freqtradev1
 	}
 
 	if err := r.handlePVCPreservation(ctx, tradeBot); err != nil {
+		if errors.IsConflict(err) {
+			// The cached PVC is out of date, likely by the release above. The
+			// next pass sees the current one.
+			return false, nil
+		}
 		logger.Error(err, "Failed to handle PVC preservation, but continuing cleanup")
 		// Don't block deletion on PVC issues.
 	}
@@ -107,16 +121,17 @@ func (r *Reconciler) finalizerDeadlinePassed(tradeBot *freqtradev1alpha1.TradeBo
 	return time.Since(dt.Time) > r.finalizerGracePeriod()
 }
 
-// handlePVCPreservation handles the PVC preservation logic
+// handlePVCPreservation marks a preserved PVC with where it came from, and
+// removes this TradeBot's owner reference should it still be there.
 func (r *Reconciler) handlePVCPreservation(ctx context.Context, tradeBot *freqtradev1alpha1.TradeBot) error {
 	logger := log.FromContext(ctx)
 
 	// Check if we need to preserve the PVC
-	if preserveData, exists := tradeBot.Annotations["freqtrade.io/preserve-data"]; exists && preserveData == "true" {
+	if preservesData(tradeBot) {
 		logger.V(1).Info("Preserving PVC as requested by annotation", "name", tradeBot.Name)
 
 		// Find the PVC
-		pvcName := tradeBot.Name + "-user-data"
+		pvcName := resources.UserDataPVCName(tradeBot.Name)
 		var pvc corev1.PersistentVolumeClaim
 		err := r.Get(ctx, types.NamespacedName{Name: pvcName, Namespace: tradeBot.Namespace}, &pvc)
 		if err != nil {

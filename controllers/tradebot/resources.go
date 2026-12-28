@@ -78,6 +78,42 @@ type reconcileOutcome struct {
 	configDrift bool
 }
 
+// preserveDataAnnotation set to "true" keeps a TradeBot's user-data PVC when
+// the TradeBot is deleted. The PVC then has no owner reference, see
+// shared.ReleasePVC for why.
+const preserveDataAnnotation = "freqtrade.io/preserve-data"
+
+func preservesData(tradeBot *freqtradev1alpha1.TradeBot) bool {
+	return tradeBot.Annotations[preserveDataAnnotation] == "true"
+}
+
+// releasePreservedPVC drops the owner reference a preserved PVC may still
+// have: from before the annotation was added, or from an operator up to
+// v0.1.2, which only removed it on deletion. Reconcile calls this before
+// anything that can fail, so that a bot with a broken config or a missing
+// Strategy doesn't lose its data either.
+func (r *Reconciler) releasePreservedPVC(ctx context.Context, tradeBot *freqtradev1alpha1.TradeBot) error {
+	if !preservesData(tradeBot) {
+		return nil
+	}
+	if err := shared.ReleasePVC(ctx, r.Client, tradeBot, resources.UserDataPVCName(tradeBot.Name)); err != nil {
+		return fmt.Errorf("failed to drop the owner reference of the preserved PVC: %w", err)
+	}
+	return nil
+}
+
+// applyUserDataPVC applies the bot's PVC, owned by the TradeBot unless its
+// data is to be preserved. Once the annotation is gone, the next apply sets
+// the reference again.
+func (r *Reconciler) applyUserDataPVC(
+	ctx context.Context, tradeBot *freqtradev1alpha1.TradeBot, pvc *corev1.PersistentVolumeClaim,
+) error {
+	if preservesData(tradeBot) {
+		return shared.ApplyUnowned(ctx, r.Client, pvc)
+	}
+	return shared.Apply(ctx, r.Client, tradeBot, pvc)
+}
+
 // reconcileResources creates or updates all resources needed by the TradeBot.
 // Trade-only (P6-4): by the time this runs, Reconcile has already rejected
 // anything but a live bot (see its own step 3.5), so there's no command
@@ -119,7 +155,7 @@ func (r *Reconciler) reconcileResources(
 	// rejected), so an attempted shrink surfaces as a normal apply error
 	// here rather than the previous silent no-op.
 	pvc := resources.BuildUserDataPVC(*tradeBot)
-	if err := shared.Apply(ctx, r.Client, tradeBot, &pvc); err != nil {
+	if err := r.applyUserDataPVC(ctx, tradeBot, &pvc); err != nil {
 		logger.Error(err, "Failed to apply PVC")
 		return outcome, fmt.Errorf("failed to apply PVC: %w", err)
 	}

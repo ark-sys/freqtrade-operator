@@ -93,8 +93,8 @@ type ResultsSpec struct {
 	// RetentionPolicy decided once, at creation, like every other field
 	// (the whole spec is immutable) - Delete GCs the results PVC when this
 	// CR is deleted (the working manual reaper D10 documents); Retain
-	// strips the owner reference instead, the same pattern
-	// TradeBot.finalizers.go uses for freqtrade.io/preserve-data.
+	// creates it without an owner reference, so that it outlives this CR -
+	// what freqtrade.io/preserve-data does for a TradeBot's own PVC.
 	// +kubebuilder:validation:Enum=Delete;Retain
 	// +kubebuilder:default=Delete
 	RetentionPolicy string `json:"retentionPolicy,omitempty"`
