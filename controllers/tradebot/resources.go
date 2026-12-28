@@ -78,30 +78,6 @@ type reconcileOutcome struct {
 	configDrift bool
 }
 
-// preserveDataAnnotation set to "true" keeps a TradeBot's user-data PVC when
-// the TradeBot is deleted. The PVC then has no owner reference, see
-// shared.ReleasePVC for why.
-const preserveDataAnnotation = "freqtrade.io/preserve-data"
-
-func preservesData(tradeBot *freqtradev1alpha1.TradeBot) bool {
-	return tradeBot.Annotations[preserveDataAnnotation] == "true"
-}
-
-// releasePreservedPVC drops the owner reference a preserved PVC may still
-// have: from before the annotation was added, or from an operator up to
-// v0.1.2, which only removed it on deletion. Reconcile calls this before
-// anything that can fail, so that a bot with a broken config or a missing
-// Strategy doesn't lose its data either.
-func (r *Reconciler) releasePreservedPVC(ctx context.Context, tradeBot *freqtradev1alpha1.TradeBot) error {
-	if !preservesData(tradeBot) {
-		return nil
-	}
-	if err := shared.ReleasePVC(ctx, r.Client, tradeBot, resources.UserDataPVCName(tradeBot.Name)); err != nil {
-		return fmt.Errorf("failed to drop the owner reference of the preserved PVC: %w", err)
-	}
-	return nil
-}
-
 // applyUserDataPVC applies the bot's PVC, owned by the TradeBot unless its
 // data is to be preserved. Once the annotation is gone, the next apply sets
 // the reference again.

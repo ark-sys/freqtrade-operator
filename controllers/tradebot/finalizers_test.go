@@ -29,7 +29,7 @@ func TestFinalizeTradeBot_NeverBlocks(t *testing.T) {
 
 	t.Run("no StatefulSet completes immediately", func(t *testing.T) {
 		c := fake.NewClientBuilder().WithScheme(scheme).Build()
-		r := &Reconciler{Client: c}
+		r := &Reconciler{Client: c, APIReader: c}
 		tradeBot := &freqtradev1alpha1.TradeBot{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: "my-bot", Namespace: "trading",
@@ -55,7 +55,7 @@ func TestFinalizeTradeBot_NeverBlocks(t *testing.T) {
 			Status:     appsv1.StatefulSetStatus{Replicas: 1, ReadyReplicas: 1},
 		}
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts).WithStatusSubresource(sts).Build()
-		r := &Reconciler{Client: c}
+		r := &Reconciler{Client: c, APIReader: c}
 		tradeBot := &freqtradev1alpha1.TradeBot{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: "my-bot", Namespace: "trading",
@@ -88,7 +88,7 @@ func TestFinalizeTradeBot_NeverBlocks(t *testing.T) {
 			Status:     appsv1.StatefulSetStatus{Replicas: 1, ReadyReplicas: 1}, // pod hasn't terminated yet
 		}
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts).WithStatusSubresource(sts).Build()
-		r := &Reconciler{Client: c}
+		r := &Reconciler{Client: c, APIReader: c}
 		tradeBot := &freqtradev1alpha1.TradeBot{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: "my-bot", Namespace: "trading",
@@ -114,7 +114,7 @@ func TestFinalizeTradeBot_NeverBlocks(t *testing.T) {
 		}
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts).WithStatusSubresource(sts).Build()
 		recorder := record.NewFakeRecorder(10)
-		r := &Reconciler{Client: c, FinalizerGracePeriod: time.Minute, Recorder: recorder}
+		r := &Reconciler{Client: c, APIReader: c, FinalizerGracePeriod: time.Minute, Recorder: recorder}
 		tradeBot := &freqtradev1alpha1.TradeBot{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: "my-bot", Namespace: "trading",
@@ -148,7 +148,7 @@ func TestFinalizeTradeBot_NeverBlocks(t *testing.T) {
 			Status:     appsv1.StatefulSetStatus{Replicas: 0, ReadyReplicas: 0},
 		}
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sts).WithStatusSubresource(sts).Build()
-		r := &Reconciler{Client: c}
+		r := &Reconciler{Client: c, APIReader: c}
 		tradeBot := &freqtradev1alpha1.TradeBot{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: "my-bot", Namespace: "trading",
@@ -200,7 +200,7 @@ func TestFinalizeTradeBot_ReleasesPreservedPVCBeforeScalingDown(t *testing.T) {
 	}
 	c := fake.NewClientBuilder().WithScheme(newWorkloadStatusScheme(t)).
 		WithObjects(pvc, sts).WithStatusSubresource(sts).Build()
-	r := &Reconciler{Client: c}
+	r := &Reconciler{Client: c, APIReader: c}
 
 	done, err := r.finalizeTradeBot(ctx, tradeBot)
 	if err != nil || done {
@@ -253,7 +253,7 @@ func TestFinalizeTradeBot_RetriesWhenThePVCChangedMeanwhile(t *testing.T) {
 				return c.Update(ctx, obj, opts...)
 			},
 		}).Build()
-	r := &Reconciler{Client: c}
+	r := &Reconciler{Client: c, APIReader: c}
 
 	if done, err := r.finalizeTradeBot(ctx, tradeBot); err != nil || done {
 		t.Fatalf("expected a conflict to be retried on the next pass, got done=%v err=%v", done, err)
@@ -274,7 +274,7 @@ func TestFinalizeTradeBot_LeavesPVCAloneWithoutTheAnnotation(t *testing.T) {
 	for _, annotations := range []map[string]string{nil, {preserveDataAnnotation: "false"}} {
 		tradeBot, pvc := deletedBotWithOwnedPVC(annotations)
 		c := fake.NewClientBuilder().WithScheme(newWorkloadStatusScheme(t)).WithObjects(pvc).Build()
-		r := &Reconciler{Client: c}
+		r := &Reconciler{Client: c, APIReader: c}
 
 		if done, err := r.finalizeTradeBot(context.Background(), tradeBot); err != nil || !done {
 			t.Fatalf("expected finalization to complete, got done=%v err=%v", done, err)

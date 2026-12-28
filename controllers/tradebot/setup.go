@@ -73,6 +73,10 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// changed (server-side apply + PatchStatus, P2-1).
 	ownedResourceChanged := predicate.ResourceVersionChangedPredicate{}
 
+	if r.APIReader == nil {
+		r.APIReader = mgr.GetAPIReader()
+	}
+
 	maxReconciles := defaultMaxConcurrentReconciles
 	if r.MaxConcurrentReconciles > 0 {
 		maxReconciles = r.MaxConcurrentReconciles

@@ -33,8 +33,8 @@ func (r *Reconciler) finalizeTradeBot(ctx context.Context, tradeBot *freqtradev1
 	// Reconcile has normally done this long before the deletion. If it hasn't,
 	// because the annotation came right before it, waiting for the scale-down
 	// would leave the PVC to a foreground deletion in the meantime.
-	if err := r.releasePreservedPVC(ctx, tradeBot); err != nil {
-		logger.Error(err, "Failed to release the preserved PVC, but continuing cleanup")
+	if err := r.releaseKeptPVC(ctx, tradeBot); err != nil {
+		logger.Error(err, "Failed to release the PVC to keep, but continuing cleanup")
 		// Don't block deletion on PVC issues.
 	}
 
@@ -122,26 +122,27 @@ func (r *Reconciler) finalizerDeadlinePassed(tradeBot *freqtradev1alpha1.TradeBo
 }
 
 // handlePVCPreservation marks a preserved PVC with where it came from, and
-// removes this TradeBot's owner reference should it still be there.
+// removes this TradeBot's owner reference should it still be there. For any
+// other PVC it only logs what happens to it.
 func (r *Reconciler) handlePVCPreservation(ctx context.Context, tradeBot *freqtradev1alpha1.TradeBot) error {
 	logger := log.FromContext(ctx)
+
+	// Find the PVC
+	pvcName := resources.UserDataPVCName(tradeBot.Name)
+	var pvc corev1.PersistentVolumeClaim
+	err := r.Get(ctx, types.NamespacedName{Name: pvcName, Namespace: tradeBot.Namespace}, &pvc)
+	if err != nil {
+		if errors.IsNotFound(err) {
+			logger.V(3).Info("PVC not found, nothing to preserve", "name", pvcName)
+			return nil
+		}
+		logger.V(1).Error(err, "Failed to get PVC during finalization")
+		return err
+	}
 
 	// Check if we need to preserve the PVC
 	if preservesData(tradeBot) {
 		logger.V(1).Info("Preserving PVC as requested by annotation", "name", tradeBot.Name)
-
-		// Find the PVC
-		pvcName := resources.UserDataPVCName(tradeBot.Name)
-		var pvc corev1.PersistentVolumeClaim
-		err := r.Get(ctx, types.NamespacedName{Name: pvcName, Namespace: tradeBot.Namespace}, &pvc)
-		if err != nil {
-			if errors.IsNotFound(err) {
-				logger.V(3).Info("PVC not found, nothing to preserve", "name", pvcName)
-				return nil
-			}
-			logger.V(1).Error(err, "Failed to get PVC during finalization")
-			return err
-		}
 
 		// Remove owner reference to prevent garbage collection
 		var newOwnerRefs []metav1.OwnerReference
@@ -156,7 +157,7 @@ func (r *Reconciler) handlePVCPreservation(ctx context.Context, tradeBot *freqtr
 		if pvc.Annotations == nil {
 			pvc.Annotations = make(map[string]string)
 		}
-		pvc.Annotations["freqtrade.io/preserved-from"] = tradeBot.Name
+		pvc.Annotations[preservedFromAnnotation] = tradeBot.Name
 		pvc.Annotations["freqtrade.io/preserved-at"] = time.Now().Format(time.RFC3339)
 
 		// Update the PVC
@@ -165,8 +166,10 @@ func (r *Reconciler) handlePVCPreservation(ctx context.Context, tradeBot *freqtr
 			return err
 		}
 		logger.V(1).Info("Successfully preserved PVC", "name", pvcName)
+	} else if metav1.IsControlledBy(&pvc, tradeBot) {
+		logger.V(1).Info("The garbage collector deletes the PVC, as this TradeBot owns it", "name", pvcName)
 	} else {
-		logger.V(2).Info("PVC will be garbage collected as no preserve annotation was found")
+		logger.Info("Leaving the PVC behind, as this TradeBot doesn't own it", "name", pvcName)
 	}
 
 	return nil

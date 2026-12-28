@@ -34,6 +34,10 @@ type Reconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
 
+	// APIReader reads past the cache, for isBeingOrphaned. SetupWithManager
+	// sets it to the manager's own when it's nil.
+	APIReader client.Reader
+
 	// FinalizerGracePeriod bounds how long finalizeTradeBot waits for a
 	// TradeBot's StatefulSet to scale down before removing the finalizer
 	// anyway. Zero means use defaultFinalizerGracePeriod.
@@ -268,8 +272,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	// 3.2. Keep a preserved PVC out of the garbage collector's reach
-	if err := r.releasePreservedPVC(ctx, &tradeBot); err != nil {
-		return ctrl.Result{}, err
+	if err := r.releaseKeptPVC(ctx, &tradeBot); err != nil {
+		logger.Error(err, "Failed to release the PVC to keep")
+		return r.failReconcile(
+			ctx, &tradeBot, freqtradev1alpha1.ConditionWorkloadReady, freqtradev1alpha1.ReasonReconcileError,
+			fmt.Sprintf("Failed to release the PVC to keep: %v", err), err,
+		)
 	}
 
 	// 3.5. Reject Job mode outright (P6-4): TradeBot is trade-only now that

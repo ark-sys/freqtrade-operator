@@ -10,6 +10,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -83,6 +84,46 @@ var _ = Describe("freqtrade.io/preserve-data", func() {
 		GinkgoHelper()
 		patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:%s}}}`, preserveDataAnnotation, jsonValue)
 		Expect(k8sClient.Patch(ctx, tradeBot, client.RawPatch(types.MergePatchType, []byte(patch)))).To(Succeed())
+	}
+
+	waitUntilGone := func(tradeBot *freqtradev1alpha1.TradeBot) {
+		GinkgoHelper()
+		Eventually(func(g Gomega) {
+			// Stands in for the StatefulSet controller, which envtest doesn't run.
+			var sts appsv1.StatefulSet
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(tradeBot), &sts); err == nil {
+				sts.Status.Replicas, sts.Status.ReadyReplicas = 0, 0
+				_ = k8sClient.Status().Update(ctx, &sts)
+			}
+			err := k8sClient.Get(ctx, client.ObjectKeyFromObject(tradeBot), &freqtradev1alpha1.TradeBot{})
+			g.Expect(errors.IsNotFound(err)).To(BeTrue())
+		}, "30s").Should(Succeed())
+	}
+
+	// createBreakableConfig creates the TradeBotConfig createReadyBot uses, and
+	// returns what makes it impossible to render: deleting the Secret it needs.
+	createBreakableConfig := func(name string) (breakIt func()) {
+		GinkgoHelper()
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: name + "-exchange", Namespace: testNamespace},
+			StringData: map[string]string{"key": "k", "secret": "s"},
+		}
+		Expect(k8sClient.Create(ctx, secret)).To(Succeed())
+		config := newTestTradeBotConfig(name)
+		config.Spec.Exchange.SecretRef = secret.Name
+		Expect(k8sClient.Create(ctx, config)).To(Succeed())
+		return func() {
+			GinkgoHelper()
+			Expect(k8sClient.Delete(ctx, secret)).To(Succeed())
+		}
+	}
+	expectConfigError := func(tradeBot *freqtradev1alpha1.TradeBot) {
+		GinkgoHelper()
+		Eventually(func(g Gomega) {
+			var got freqtradev1alpha1.TradeBot
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(tradeBot), &got)).To(Succeed())
+			g.Expect(got.Status.Phase).To(Equal("ConfigError"))
+		}).Should(Succeed())
 	}
 
 	It("creates the PVC without an owner reference", func() {
@@ -162,22 +203,76 @@ var _ = Describe("freqtrade.io/preserve-data", func() {
 		preserved := getPVC(Default, first)
 
 		Expect(k8sClient.Delete(ctx, first)).To(Succeed())
-		Eventually(func(g Gomega) {
-			// Stands in for the StatefulSet controller, which envtest doesn't run.
-			var sts appsv1.StatefulSet
-			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(first), &sts); err == nil {
-				sts.Status.Replicas, sts.Status.ReadyReplicas = 0, 0
-				_ = k8sClient.Status().Update(ctx, &sts)
-			}
-			err := k8sClient.Get(ctx, client.ObjectKeyFromObject(first), &freqtradev1alpha1.TradeBot{})
-			g.Expect(errors.IsNotFound(err)).To(BeTrue())
-		}, "30s").Should(Succeed())
+		waitUntilGone(first)
 
 		second := createReadyBot("preserve-reuse", preserveData)
 		Expect(second.UID).NotTo(Equal(first.UID))
 		pvc := getPVC(Default, second)
 		Expect(pvc.UID).To(Equal(preserved.UID))
 		Expect(pvc.OwnerReferences).To(BeEmpty())
+	})
+
+	// A reference that is missing for no reason the operator can see was most
+	// likely removed by somebody who wants to save the data. Setting it again
+	// would hand the PVC to the garbage collector. A bot that works gets to
+	// applyUserDataPVC, which does set it, so these two don't.
+	Describe("never sets the owner reference again", func() {
+		removeReference := func(tradeBot *freqtradev1alpha1.TradeBot) {
+			GinkgoHelper()
+			patch := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"ownerReferences":null}}`))
+			Expect(k8sClient.Patch(ctx, getPVC(Default, tradeBot), patch)).To(Succeed())
+		}
+		expectUnowned := func(g Gomega, tradeBot *freqtradev1alpha1.TradeBot) {
+			g.Expect(getPVC(g, tradeBot).OwnerReferences).To(BeEmpty())
+		}
+
+		It("for a TradeBot that is being deleted", func() {
+			byHand := createReadyBot("preserve-hand-deleted")
+			byAnnotation := createReadyBot("preserve-gone-deleted", preserveData)
+			expectOwned(Default, byHand)
+
+			// Both stay until waitUntilGone reports their StatefulSets as scaled down.
+			Expect(k8sClient.Delete(ctx, byHand)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, byAnnotation)).To(Succeed())
+			removeReference(byHand)
+			annotate(byAnnotation, `null`)
+
+			for _, tradeBot := range []*freqtradev1alpha1.TradeBot{byHand, byAnnotation} {
+				waitUntilGone(tradeBot)
+				expectUnowned(Default, tradeBot)
+			}
+		})
+
+		It("for a TradeBot whose config can't be rendered", func() {
+			breakConfig := createBreakableConfig("preserve-broken")
+			tradeBot := createReadyBot("preserve-broken")
+			breakConfig()
+			annotate(tradeBot, `"false"`)
+			expectConfigError(tradeBot)
+			expectOwned(Default, tradeBot)
+
+			removeReference(tradeBot)
+			Consistently(func(g Gomega) { expectUnowned(g, tradeBot) }, "2s").Should(Succeed())
+
+			annotate(tradeBot, `"true"`)
+			annotate(tradeBot, `null`)
+			Consistently(func(g Gomega) { expectUnowned(g, tradeBot) }, "2s").Should(Succeed())
+			Expect(k8sClient.Delete(ctx, tradeBot)).To(Succeed())
+			waitUntilGone(tradeBot)
+			expectUnowned(Default, tradeBot)
+		})
+	})
+
+	It("drops the owner reference even if the config can't be rendered", func() {
+		breakConfig := createBreakableConfig("preserve-late")
+		tradeBot := createReadyBot("preserve-late")
+		breakConfig()
+		annotate(tradeBot, `"false"`)
+		expectConfigError(tradeBot)
+		expectOwned(Default, tradeBot)
+
+		annotate(tradeBot, `"true"`)
+		Eventually(func(g Gomega) { g.Expect(getPVC(g, tradeBot).OwnerReferences).To(BeEmpty()) }).Should(Succeed())
 	})
 })
 
