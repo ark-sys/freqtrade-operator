@@ -57,6 +57,15 @@ kubectl get tradebotconfigs -A -o json | \
   is working on the bot at the very moment you delete it, for example because you just changed it, that can still
   happen. Use `freqtrade.io/preserve-data: "true"` for data you need. As with every deletion, the operator scales
   the `StatefulSet` to 0 first, so the bot itself doesn't go on trading.
+- A new, changed or deleted `FreqUI` always reaches the `TradeBot`s it references. If the event came a
+  moment before the operator's list of `FreqUI`s was up to date, a running bot was reconciled with the old
+  list and then left alone. Its `NetworkPolicy` and `CORS_origins` lacked the new `FreqUI`, or kept a
+  deleted one, until something else about the bot changed. Restarting the operator puts such a bot right,
+  and so does the upgrade. Its config changes with that: under `spec.updateStrategy: Auto` the bot restarts
+  once, under `Manual` it reports `ConfigDrift`, and the new `CORS_origins` apply once its pod restarts.
+  This fix doesn't restart bots that already have the right list.
+- A `TradeBot` that is created with the operator's finalizer already in its manifest and deleted right away no longer
+  stays in `Terminating`.
 
 ## [0.1.2] - 2026-12-23
 

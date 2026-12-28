@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	freqtradev1alpha1 "github.com/ark-sys/freqtrade-operator/api/v1alpha1"
+	freqtradev1beta1 "github.com/ark-sys/freqtrade-operator/api/v1beta1"
 )
 
 // FieldOwner identifies this operator's writes for server-side apply. All
@@ -184,17 +185,19 @@ func EnqueueTradeBotsByFreqUIRef(c client.Client) handler.MapFunc {
 	return func(ctx context.Context, obj client.Object) []reconcile.Request {
 		logger := log.FromContext(ctx)
 
-		frequi, ok := obj.(*freqtradev1alpha1.FreqUI)
+		frequi, ok := obj.(*freqtradev1beta1.FreqUI)
 		if !ok {
 			logger.Error(fmt.Errorf("unexpected object type"), "Expected FreqUI", "actualType", fmt.Sprintf("%T", obj))
 			return nil
 		}
 
 		var requests []reconcile.Request
+		var tradeBotRefs []string
 		for _, tradeBotRef := range frequi.Spec.TradeBotRefs {
+			tradeBotRefs = append(tradeBotRefs, tradeBotRef.Name)
 			requests = append(requests, reconcile.Request{
 				NamespacedName: types.NamespacedName{
-					Name:      tradeBotRef,
+					Name:      tradeBotRef.Name,
 					Namespace: frequi.Namespace,
 				},
 			})
@@ -202,7 +205,7 @@ func EnqueueTradeBotsByFreqUIRef(c client.Client) handler.MapFunc {
 
 		if len(requests) > 0 {
 			logger.V(1).Info("Enqueuing TradeBots for FreqUI change",
-				"frequiName", frequi.Name, "tradeBotRefs", frequi.Spec.TradeBotRefs, "tradeBotCount", len(requests))
+				"frequiName", frequi.Name, "tradeBotRefs", tradeBotRefs, "tradeBotCount", len(requests))
 		}
 
 		return requests

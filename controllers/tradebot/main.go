@@ -231,8 +231,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			latestKey := client.ObjectKey{Namespace: tradeBot.Namespace, Name: tradeBot.Name}
 			if getErr := r.Get(ctx, latestKey, &latestTradeBotBeta); getErr != nil {
 				if errors.IsNotFound(getErr) {
-					logger.V(2).Info("TradeBot resource not found during finalizer removal, ignoring")
-					return ctrl.Result{}, nil
+					// Either it's gone, and the next pass ends at its first Get, or
+					// the v1beta1 cache doesn't have it yet. Nothing else would come
+					// back for a TradeBot that is waiting for this finalizer.
+					logger.V(2).Info("TradeBot not found as v1beta1 during finalizer removal, looking again")
+					return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 				}
 				logger.V(1).Error(getErr, "Failed to get latest TradeBot before finalizer removal")
 				logger.V(2).Info("Requeue requested", "reason", "finalizer removal get error", "error", getErr)
@@ -464,6 +467,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 func (r *Reconciler) reconcileStateAndComputeRequeue(
 	ctx context.Context, key client.ObjectKey, tradeBot *freqtradev1alpha1.TradeBot, defaultRequeueAfter time.Duration,
 ) (time.Duration, error) {
+	// The controller watches v1alpha1, so the v1beta1 cache can be behind the
+	// change that started this reconcile. By now it isn't: Reconcile has just
+	// patched the status through the same cache, and after a spec change that
+	// always writes, because ConfigDrift carries the generation. From an old
+	// copy that is a conflict, and the reconcile is retried. Watching v1beta1 as
+	// well would reconcile every change twice, and could issue the start or stop
+	// call twice.
 	var tradeBotBeta freqtradev1beta1.TradeBot
 	if err := r.Get(ctx, key, &tradeBotBeta); err != nil {
 		return defaultRequeueAfter, client.IgnoreNotFound(err)
