@@ -55,7 +55,8 @@ kubectl get tradebotconfigs -A -o json | \
   then the operator took a bot for a live one while Kubernetes was already detaching them, attached them again,
   and they were deleted with the bot. The operator now checks for a deletion before it applies anything. If it
   is working on the bot at the very moment you delete it, for example because you just changed it, that can still
-  happen. Use `freqtrade.io/preserve-data: "true"` for data you need.
+  happen. Use `freqtrade.io/preserve-data: "true"` for data you need. As with every deletion, the operator scales
+  the `StatefulSet` to 0 first, so the bot itself doesn't go on trading.
 - A new, changed or deleted `FreqUI` always reaches the `TradeBot`s it references. If the event came a
   moment before the operator's list of `FreqUI`s was up to date, a running bot was reconciled with the old
   list and then left alone. Its `NetworkPolicy` and `CORS_origins` lacked the new `FreqUI`, or kept a
