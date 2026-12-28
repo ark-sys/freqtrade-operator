@@ -28,7 +28,7 @@ tag as a starting point for the next section - a draft aid, not a substitute for
   deleted one, until something else about the bot changed. Restarting the operator puts such a bot right,
   and so does the upgrade. Its config changes with that: under `spec.updateStrategy: Auto` the bot restarts
   once, under `Manual` it reports `ConfigDrift`, and the new `CORS_origins` apply once its pod restarts.
-  Bots that already have the right list don't restart.
+  This fix doesn't restart bots that already have the right list.
 
 ## [0.1.2] - 2026-12-23
 

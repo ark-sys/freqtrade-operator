@@ -300,3 +300,20 @@ var _ = Describe("when the v1beta1 cache is behind the v1alpha1 one", func() {
 			Should(Equal(freqtradev1alpha1.ReasonStateChangeFailed))
 	})
 })
+
+// TestReconcile_LooksAgainWhenTheV1beta1CacheIsBehind: the finalizer is removed
+// from the v1beta1 copy. While that cache doesn't have the TradeBot, giving up
+// would leave it in Terminating for good.
+func TestReconcile_LooksAgainWhenTheV1beta1CacheIsBehind(t *testing.T) {
+	tradeBot := &freqtradev1alpha1.TradeBot{ObjectMeta: metav1.ObjectMeta{
+		Name: "my-bot", Namespace: "trading",
+		DeletionTimestamp: &metav1.Time{Time: time.Now()}, Finalizers: []string{BotFinalizer},
+	}}
+	scheme := newWorkloadStatusScheme(t)
+	r := &Reconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(tradeBot).Build(), Scheme: scheme}
+
+	result, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(tradeBot)})
+	if err != nil || result.RequeueAfter == 0 {
+		t.Errorf("expected another look later, got %+v err=%v", result, err)
+	}
+}
