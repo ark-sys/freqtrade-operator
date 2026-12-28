@@ -21,6 +21,15 @@ tag as a starting point for the next section - a draft aid, not a substitute for
 
 ## [Unreleased]
 
+### Fixed
+- A new, changed or deleted `FreqUI` always reaches the `TradeBot`s it references. If the event came a
+  moment before the operator's list of `FreqUI`s was up to date, a running bot was reconciled with the old
+  list and then left alone. Its `NetworkPolicy` and `CORS_origins` lacked the new `FreqUI`, or kept a
+  deleted one, until something else about the bot changed. Restarting the operator puts such a bot right,
+  and so does the upgrade. Its config changes with that: under `spec.updateStrategy: Auto` the bot restarts
+  once, under `Manual` it reports `ConfigDrift`, and the new `CORS_origins` apply once its pod restarts.
+  Bots that already have the right list don't restart.
+
 ## [0.1.2] - 2026-12-23
 
 **Upgrading restarts every `TradeBot` pod once**, several at the same time, `spec.updateStrategy: Manual`

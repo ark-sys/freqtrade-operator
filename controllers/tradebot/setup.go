@@ -4,6 +4,7 @@ import (
 	"context"
 
 	freqtradev1alpha1 "github.com/ark-sys/freqtrade-operator/api/v1alpha1"
+	freqtradev1beta1 "github.com/ark-sys/freqtrade-operator/api/v1beta1"
 	"github.com/ark-sys/freqtrade-operator/controllers/shared"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -65,7 +66,10 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&freqtradev1alpha1.TradeBot{}, builder.WithPredicates(tradeBotChanged)).
-		Watches(&freqtradev1alpha1.FreqUI{},
+		// The version Reconcile lists. Each version has a watch and a cache of
+		// its own, so an event for the other one can come before the list has
+		// the change, and nothing brings a running bot back for a second look.
+		Watches(&freqtradev1beta1.FreqUI{},
 			handler.EnqueueRequestsFromMapFunc(shared.EnqueueTradeBotsByFreqUIRef(mgr.GetClient())),
 			builder.WithPredicates(specChanged)).
 		// Without these two, editing a TradeBotConfig/Strategy never

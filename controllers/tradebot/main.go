@@ -447,6 +447,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 func (r *Reconciler) reconcileStateAndComputeRequeue(
 	ctx context.Context, key client.ObjectKey, tradeBot *freqtradev1alpha1.TradeBot, defaultRequeueAfter time.Duration,
 ) (time.Duration, error) {
+	// The controller watches v1alpha1, so the v1beta1 cache can be behind the
+	// change that started this reconcile. By now it isn't: Reconcile has just
+	// patched the status through the same cache, and after a spec change that
+	// always writes, because ConfigDrift carries the generation. From an old
+	// copy that is a conflict, and the reconcile is retried. Watching v1beta1 as
+	// well would reconcile every change twice, and could issue the start or stop
+	// call twice.
 	var tradeBotBeta freqtradev1beta1.TradeBot
 	if err := r.Get(ctx, key, &tradeBotBeta); err != nil {
 		return defaultRequeueAfter, client.IgnoreNotFound(err)
