@@ -63,6 +63,14 @@ kubectl get tradebotconfigs -A -o json | \
   and so does the upgrade. Its config changes with that: under `spec.updateStrategy: Auto` the bot restarts
   once, under `Manual` it reports `ConfigDrift`, and the new `CORS_origins` apply once its pod restarts.
   This fix doesn't restart bots that already have the right list.
+- A bot with `spec.state: Stopped` is stopped again after its pod restarts, as documented. The operator didn't
+  notice that the bot was back, so one with `initial_state: running` went on trading, while `StateReconciled` still
+  said `True`. Now the first poll that finds it running gets it stopped, and again once per poll until it stays
+  stopped. It trades until that poll, see [Bot state control](docs/usage.md#bot-state-control). The upgrade also stops
+  the ones that are trading now. The docs said that a stopped bot still closes its open trades. It doesn't, because
+  freqtrade leaves them alone until the bot runs again.
+  Bots that should be `Running` are treated as before, also when you stopped one by hand: the operator starts it
+  again whenever it next reconciles it, for example after a restart of the operator.
 
 ## [0.1.2] - 2026-12-23
 

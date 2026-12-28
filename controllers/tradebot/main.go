@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ark-sys/freqtrade-operator/controllers/shared"
@@ -69,6 +70,11 @@ type Reconciler struct {
 	// that peer entirely rather than guessing, since a wrong namespace
 	// would silently lock the operator itself out later.
 	OperatorNamespace string
+
+	// stopSent holds, by bot, the LastPollTime of the poll result its last
+	// stop call was based on. What that poll saw is from before the call. Losing
+	// this in a restart costs one more stop call.
+	stopSent sync.Map
 }
 
 // collectCORSHostsForTradeBot returns a deduplicated, normalized list of CORS hosts.
@@ -189,6 +195,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.Get(ctx, req.NamespacedName, &tradeBot); err != nil {
 		if errors.IsNotFound(err) {
 			logger.V(1).Info("TradeBot resource not found, ignoring since it must be deleted")
+			r.stopSent.Delete(req.NamespacedName)
 			return ctrl.Result{}, nil
 		}
 		logger.V(1).Error(err, "Failed to get TradeBot resource")
@@ -467,13 +474,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 func (r *Reconciler) reconcileStateAndComputeRequeue(
 	ctx context.Context, key client.ObjectKey, tradeBot *freqtradev1alpha1.TradeBot, defaultRequeueAfter time.Duration,
 ) (time.Duration, error) {
-	// The controller watches v1alpha1, so the v1beta1 cache can be behind the
-	// change that started this reconcile. By now it isn't: Reconcile has just
-	// patched the status through the same cache, and after a spec change that
-	// always writes, because ConfigDrift carries the generation. From an old
-	// copy that is a conflict, and the reconcile is retried. Watching v1beta1 as
-	// well would reconcile every change twice, and could issue the start or stop
-	// call twice.
+	// Spec changes come from the v1alpha1 watch, so the v1beta1 cache can be
+	// behind the change that started this reconcile. By now it isn't: Reconcile
+	// has just patched the status through the same cache, and after a spec change
+	// that always writes, because ConfigDrift carries the generation. From an old
+	// copy that is a conflict, and the reconcile is retried. Taking spec changes
+	// from v1beta1 as well would reconcile every change twice, and could issue the
+	// start or stop call twice. Poll results do come from the v1beta1 watch, see
+	// stoppedBotPolled: that same patch has read the status from its cache.
 	var tradeBotBeta freqtradev1beta1.TradeBot
 	if err := r.Get(ctx, key, &tradeBotBeta); err != nil {
 		return defaultRequeueAfter, client.IgnoreNotFound(err)
@@ -524,6 +532,15 @@ func (r *Reconciler) reconcileState(
 	if tradeBot.Status.Bot != nil {
 		observed = tradeBot.Status.Bot.State
 	}
+	if r.stopSentSincePoll(tradeBot) {
+		if desired == freqtradev1beta1.TradeBotStateStopped {
+			// One stop call per poll result, whatever else reconciles this bot
+			// meanwhile. The next result starts a reconcile of its own.
+			return 0, nil
+		}
+		// Back to Running before the next poll: "running" is no longer true.
+		observed = ""
+	}
 	if (desired == freqtradev1beta1.TradeBotStateRunning && observed == "running") ||
 		(desired == freqtradev1beta1.TradeBotStateStopped && observed == "stopped") {
 		return 0, patchTradeBotStatus(ctx, r.Client, tradeBot, func() {
@@ -548,6 +565,13 @@ func (r *Reconciler) reconcileState(
 	return r.reconcileStateChange(ctx, tradeBot, botclient.New(botBaseURL(tradeBot), username, password), desired)
 }
 
+// stopSentSincePoll reports whether tradeBot was sent a stop call after the
+// poll that status.bot shows.
+func (r *Reconciler) stopSentSincePoll(tradeBot *freqtradev1alpha1.TradeBot) bool {
+	poll, sent := r.stopSent.Load(client.ObjectKeyFromObject(tradeBot))
+	return sent && tradeBot.Status.Bot != nil && tradeBot.Status.Bot.LastPollTime.Equal(poll.(*metav1.Time))
+}
+
 // reconcileStateChange issues exactly one start or stop call to align a
 // reachable bot's actual state with desired, then records the outcome -
 // success (an Event, plus StateChangePending, since only the next poll
@@ -568,9 +592,13 @@ func (r *Reconciler) reconcileStateChange(
 	var callErr error
 	if desired == freqtradev1beta1.TradeBotStateStopped {
 		action, eventReason = "stop", "BotStopped"
+		if tradeBot.Status.Bot != nil {
+			// Also for a call that fails: it may have reached the bot.
+			r.stopSent.Store(client.ObjectKeyFromObject(tradeBot), tradeBot.Status.Bot.LastPollTime)
+		}
 		callErr = botClient.Stop(ctx)
-	} else {
-		callErr = botClient.Start(ctx)
+	} else if callErr = botClient.Start(ctx); callErr == nil {
+		r.stopSent.Delete(client.ObjectKeyFromObject(tradeBot))
 	}
 
 	if callErr != nil {
