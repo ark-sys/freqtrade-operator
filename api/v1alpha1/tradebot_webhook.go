@@ -145,12 +145,12 @@ func (v *TradeBotCustomValidator) validate(ctx context.Context, tradeBot *TradeB
 	// field edit was enough to silently reset a Stopped bot back to
 	// Running this way. On a Create this Get 404s (nothing stored yet)
 	// and the check is a no-op; on an Update, reject rather than risk it
-	// - once spec.state has ever been set to anything but the default,
-	// v1beta1 is the only version this object can safely be written
-	// through.
+	// - while spec.state is Stopped, v1beta1 is the only version this
+	// object can safely be written through.
 	var stored v1beta1.TradeBot
 	storedKey := types.NamespacedName{Name: tradeBot.Name, Namespace: tradeBot.Namespace}
-	if err := v.Client.Get(ctx, storedKey, &stored); err == nil && stored.Spec.State == v1beta1.TradeBotStateStopped {
+	if err := v.Client.Get(ctx, storedKey, &stored); err == nil &&
+		stored.Spec.State == v1beta1.TradeBotStateStopped && writtenAsV1alpha1(ctx) {
 		return fmt.Errorf(
 			"TradeBot %s/%s has spec.state=Stopped (set via v1beta1) - writing it via v1alpha1 would silently "+
 				"reset that back to Running, since v1alpha1 has no field for it at all; use v1beta1 for this "+
@@ -160,4 +160,14 @@ func (v *TradeBotCustomValidator) validate(ctx context.Context, tradeBot *TradeB
 	}
 
 	return nil
+}
+
+// writtenAsV1alpha1 reports whether the client sent this write as v1alpha1.
+// The API server calls this webhook for v1beta1 writes too (matchPolicy
+// Equivalent, the default) and converts the object first, so only the request
+// itself can tell. If it doesn't say, the answer is yes: a refused write can be
+// sent again, but a bot that was reset to Running trades.
+func writtenAsV1alpha1(ctx context.Context) bool {
+	req, err := admission.RequestFromContext(ctx)
+	return err != nil || req.RequestKind == nil || req.RequestKind.Version == GroupVersion.Version
 }

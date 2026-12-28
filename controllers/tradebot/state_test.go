@@ -446,6 +446,14 @@ var _ = Describe("a poll result", func() {
 		Eventually(calls(ctx, key, "stop")).WithPolling(eventuallyPoll).Should(Equal(1))
 	})
 
+	It("doesn't keep a bot stopped that is set back to Running before the next one", func(ctx SpecContext) {
+		key := createStoppedBot(ctx, "polled-back-to-running")
+		poll(ctx, key, "running")
+		Eventually(calls(ctx, key, "stop")).WithPolling(eventuallyPoll).Should(Equal(1))
+		setState(ctx, key, freqtradev1beta1.TradeBotStateRunning)
+		Eventually(calls(ctx, key, "start")).WithPolling(eventuallyPoll).Should(BeNumerically(">=", 1))
+	})
+
 	It("doesn't start a bot that somebody stopped by hand", func(ctx SpecContext) {
 		key := createRunningBot(ctx, "polled-by-hand")
 		for _, state := range []string{"running", "stopped", "", "stopped"} {

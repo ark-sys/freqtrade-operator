@@ -71,6 +71,11 @@ kubectl get tradebotconfigs -A -o json | \
   freqtrade leaves them alone until the bot runs again.
   Bots that should be `Running` are treated as before, also when you stopped one by hand: the operator starts it
   again whenever it next reconciles it, for example after a restart of the operator.
+- A `TradeBot` with `spec.state: Stopped` can be changed and started again. The webhook refuses `v1alpha1` writes to
+  such a bot, because they would set it back to `Running`, but it refused `v1beta1` writes as well. So `Running` was
+  denied like any other change, and a bot created as `Stopped` never got a pod, because the operator couldn't add
+  its finalizer. After the upgrade such a bot gets its pod. A `v1beta1` change that a GitOps tool has kept retrying
+  goes through too, and if it says `Running`, the bot starts trading.
 
 ## [0.1.2] - 2026-12-23
 

@@ -73,9 +73,9 @@ operator, not merely deferred - opening or closing a position is a trading decis
 revisiting that would need its own, separate threat model.
 
 `spec.state` has no `v1alpha1` representation at all, which has a real, non-obvious consequence worth knowing if
-you're still on it: a `v1alpha1` write to a `TradeBot` that has ever had `spec.state=Stopped` set is rejected
-outright, because `v1alpha1` has no way to carry that value through a write and would otherwise silently reset it
-back to `Running` on the next unrelated edit. Once you use `spec.state`, write that object via `v1beta1` only (see
+you're still on it: while a `TradeBot` has `spec.state: Stopped`, a `v1alpha1` write to it is rejected outright,
+because `v1alpha1` has no way to carry that value through a write and would otherwise silently reset it back to
+`Running` on the next unrelated edit. Once you use `spec.state`, write that object via `v1beta1` only (see
 [Upgrading to v1beta1](docs/upgrading.md)).
 
 ### Supply chain

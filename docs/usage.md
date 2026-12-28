@@ -148,4 +148,5 @@ reach: if `BotReachable` is `False`, `StateReconciled` reports `False`/`BotUnrea
 blindly. A bot that should be stopped is dealt with as soon as a poll reaches it again.
 
 `spec.state` exists only on `v1beta1` - see [upgrading.md](upgrading.md) if you're still creating
-TradeBots as `v1alpha1`: once you set it, that object can only be edited via `v1beta1` from then on.
+TradeBots as `v1alpha1`. While it is `Stopped`, the bot can only be changed through `v1beta1`: a `v1alpha1` write
+has no field for it and would set the bot back to `Running`, so it's refused.
