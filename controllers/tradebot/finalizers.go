@@ -6,12 +6,14 @@ import (
 	"time"
 
 	freqtradev1alpha1 "github.com/ark-sys/freqtrade-operator/api/v1alpha1"
+	freqtradev1beta1 "github.com/ark-sys/freqtrade-operator/api/v1beta1"
 	"github.com/ark-sys/freqtrade-operator/controllers/tradebot/resources"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -80,6 +82,25 @@ func (r *Reconciler) finalizeTradeBot(ctx context.Context, tradeBot *freqtradev1
 
 	logger.Info("TradeBot finalization completed successfully", "name", tradeBot.Name)
 	return true, nil
+}
+
+// deletedMeanwhile reports whether a TradeBot that is live in the cache is
+// being deleted, or gone, on the API server.
+//
+// Applying its resources then would give them back the owner references that
+// the garbage collector removes under --cascade=orphan, and what was to stay
+// behind would be deleted. The garbage collector even starts such a reconcile
+// itself: the operator can see the references it removed before it sees that
+// the TradeBot is being deleted. The API server stores the deletion before the
+// garbage collector does anything, so a live read doesn't miss it. It asks for
+// v1beta1, the stored version, which needs no conversion.
+func (r *Reconciler) deletedMeanwhile(ctx context.Context, tradeBot *freqtradev1alpha1.TradeBot) (bool, error) {
+	var live freqtradev1beta1.TradeBot
+	key := types.NamespacedName{Name: tradeBot.Name, Namespace: tradeBot.Namespace}
+	if err := r.APIReader.Get(ctx, key, &live); err != nil {
+		return errors.IsNotFound(err), client.IgnoreNotFound(err)
+	}
+	return live.UID != tradeBot.UID || !live.DeletionTimestamp.IsZero(), nil
 }
 
 // ensureStatefulSetScaledDown requests replicas=0 if that hasn't been

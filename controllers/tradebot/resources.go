@@ -62,6 +62,10 @@ func (r *Reconciler) fetchReferencedResources(
 // reconcileOutcome carries what Reconcile's single final PatchStatus call
 // needs from reconcileResources.
 type reconcileOutcome struct {
+	// beingDeleted is whether nothing was applied, because the TradeBot is
+	// being deleted and the cache doesn't know yet. The other fields are
+	// empty then.
+	beingDeleted bool
 	// appliedConfigHash is sha256(config.json + strategy script)[:16] for
 	// the config just rendered into the Secret - TradeBotStatus.AppliedConfigHash
 	// always reflects it.
@@ -107,6 +111,15 @@ func (r *Reconciler) reconcileResources(
 
 	logger := log.FromContext(ctx)
 	logger.V(2).Info("Reconciling resources for TradeBot", "name", tradeBot.Name)
+
+	// Right before the first apply, so that as little time as possible is left
+	// for a deletion to come in between.
+	if deleted, err := r.deletedMeanwhile(ctx, tradeBot); err != nil {
+		return reconcileOutcome{}, fmt.Errorf("failed to check whether the TradeBot is being deleted: %w", err)
+	} else if deleted {
+		logger.V(1).Info("TradeBot is being deleted, leaving its resources alone", "name", tradeBot.Name)
+		return reconcileOutcome{beingDeleted: true}, nil
+	}
 
 	outcome := reconcileOutcome{appliedConfigHash: computeConfigHash(configData, strategy.Spec.Script)}
 

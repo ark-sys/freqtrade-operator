@@ -34,8 +34,9 @@ type Reconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
 
-	// APIReader reads past the cache, for isBeingOrphaned. SetupWithManager
-	// sets it to the manager's own when it's nil.
+	// APIReader reads past the cache, for deletedMeanwhile and
+	// isBeingOrphaned. SetupWithManager sets it to the manager's own when
+	// it's nil.
 	APIReader client.Reader
 
 	// FinalizerGracePeriod bounds how long finalizeTradeBot waits for a
@@ -364,6 +365,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			ctx, &tradeBot, freqtradev1alpha1.ConditionWorkloadReady, freqtradev1alpha1.ReasonReconcileError,
 			fmt.Sprintf("Failed to reconcile resources: %v", err), err,
 		)
+	}
+	if outcome.beingDeleted {
+		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
 	logger.V(2).Info("Resources reconciled successfully", "name", tradeBot.Name)
 

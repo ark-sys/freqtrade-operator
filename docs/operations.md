@@ -79,8 +79,10 @@ sections above:
   the old trades.
   Don't remove the owner reference by hand instead. A running bot sets it again. The annotation also works on a bot that
   is already being deleted, as long as the PVC is still there and isn't being deleted itself.
-  A bot deleted with `--cascade=orphan` leaves its PVC behind like everything else. If you changed the bot just before,
-  give the operator a few seconds first: a change it is still working on can get some of it deleted after all.
+  A bot deleted with `--cascade=orphan` leaves its PVC behind like everything else. If the operator is working on the bot
+  at that very moment, because the bot was changed or its pod restarted just before, some of it can be deleted after
+  all, the PVC included. Give it a few seconds first. If you need the data, don't rely on that: set the annotation, and
+  check the owner reference as described above.
 - **Monitoring.** At minimum, alert on `freqtrade_bot_up == 0` (see [Bot introspection](monitoring.md#bot-introspection)) - it's
   the one signal that means "this bot has gone quiet and the operator can no longer confirm what it's doing."
   `freqtrade_operator_reconcile_errors_total` and the operator's own liveness/readiness are worth a second alert

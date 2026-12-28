@@ -51,6 +51,11 @@ kubectl get tradebotconfigs -A -o json | \
   ones earlier versions set as soon as it starts, without restarting any bot. Removing the annotation sets
   the reference again as soon as the bot's config renders. Delete the bot before that, and the PVC stays
   behind for you to delete, see [Production checklist](docs/operations.md#production-checklist).
+- `kubectl delete --cascade=orphan` on a `TradeBot` leaves its PVC, `StatefulSet` and the rest behind. Now and
+  then the operator took a bot for a live one while Kubernetes was already detaching them, attached them again,
+  and they were deleted with the bot. The operator now checks for a deletion before it applies anything. If it
+  is working on the bot at the very moment you delete it, for example because you just changed it, that can still
+  happen. Use `freqtrade.io/preserve-data: "true"` for data you need.
 
 ## [0.1.2] - 2026-12-23
 
