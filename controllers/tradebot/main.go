@@ -73,7 +73,8 @@ type Reconciler struct {
 
 	// stopSent holds, by bot, the LastPollTime of the poll result its last
 	// stop call was based on. What that poll saw is from before the call. Losing
-	// this in a restart costs one more stop call.
+	// this in a restart costs one more stop call, or the start call for a bot
+	// that is set back to Running before the next poll.
 	stopSent sync.Map
 }
 

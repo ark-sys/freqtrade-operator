@@ -210,7 +210,11 @@ func polledBot(state string, at metav1.Time) *freqtradev1beta1.BotStatus {
 func TestReconcileState_StopSentSincePoll(t *testing.T) {
 	const stopped, running = freqtradev1beta1.TradeBotStateStopped, freqtradev1beta1.TradeBotStateRunning
 	ctx := context.Background()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.HasPrefix(req.URL.Path, "/not-there") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	}))
 	defer srv.Close()
@@ -219,6 +223,7 @@ func TestReconcileState_StopSentSincePoll(t *testing.T) {
 	for _, tt := range []struct {
 		name       string
 		calls      []string
+		startFails bool
 		nextPoll   string
 		desired    string
 		wantReason string
@@ -233,6 +238,8 @@ func TestReconcileState_StopSentSincePoll(t *testing.T) {
 			wantReason: freqtradev1alpha1.ReasonStateChangeFailed},
 		{name: "started again", calls: []string{stopped, running}, desired: running,
 			wantReason: freqtradev1alpha1.ReasonAsExpected},
+		{name: "the start failed: try again", calls: []string{stopped, running}, startFails: true, desired: running,
+			wantReason: freqtradev1alpha1.ReasonStateChangeFailed},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			scheme := newWorkloadStatusScheme(t)
@@ -248,7 +255,11 @@ func TestReconcileState_StopSentSincePoll(t *testing.T) {
 			copyTradeBotStatusFromBeta(tradeBot, beta)
 
 			for _, state := range tt.calls {
-				if _, err := r.reconcileStateChange(ctx, tradeBot, botclient.New(srv.URL, "", ""), state); err != nil {
+				url := srv.URL
+				if state == running && tt.startFails {
+					url += "/not-there"
+				}
+				if _, err := r.reconcileStateChange(ctx, tradeBot, botclient.New(url, "", ""), state); err != nil {
 					t.Fatalf("unexpected error: %v", err)
 				}
 			}
