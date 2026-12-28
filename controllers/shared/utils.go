@@ -129,9 +129,11 @@ func ReleasePVC(ctx context.Context, c client.Client, owner client.Object, name 
 	if !slices.ContainsFunc(pvc.OwnerReferences, isOwner) {
 		return nil
 	}
-	before := pvc.DeepCopy()
-	pvc.OwnerReferences = slices.DeleteFunc(pvc.OwnerReferences, isOwner)
-	return client.IgnoreNotFound(c.Patch(ctx, &pvc, client.StrategicMergeFrom(before)))
+	// Not client.StrategicMergeFrom: when ours is the only reference in the
+	// cached PVC, that makes it "ownerReferences": null, which deletes every
+	// reference there is by now.
+	patch := fmt.Sprintf(`{"metadata":{"ownerReferences":[{"$patch":"delete","uid":%q}]}}`, owner.GetUID())
+	return client.IgnoreNotFound(c.Patch(ctx, &pvc, client.RawPatch(types.StrategicMergePatchType, []byte(patch))))
 }
 
 func applyServerSide(ctx context.Context, c client.Client, obj client.Object) error {
