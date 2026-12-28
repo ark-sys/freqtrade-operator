@@ -37,7 +37,7 @@ spec:
     downloadPolicy: always           # default; downloads every run, see the other policies below
   results:
     size: 2Gi
-    retentionPolicy: Delete   # default; Retain keeps the results PVC (owner ref stripped) after this Backtest is deleted
+    retentionPolicy: Delete   # default; Retain keeps the results PVC after this Backtest is deleted
 ```
 
 **Spec is immutable after creation** (enforced by the API server itself, not just convention) - every field is fixed
@@ -141,7 +141,9 @@ you create them - `Backtest` doesn't group runs into a "study" or "experiment" o
 selector is the mechanism for finding everything that belongs to one comparison later.
 
 Each `Backtest` gets its own results PVC (`spec.results.size`, default namespace storage class unless overridden),
-which by default is deleted along with the `Backtest` (`spec.results.retentionPolicy: Delete`). Runs accumulate -
+which by default is deleted along with the `Backtest` (`spec.results.retentionPolicy: Delete`). With `Retain` the PVC
+has no owner reference, so it stays behind however the `Backtest` is deleted, marked with
+`freqtrade.io/preserved-from` and `freqtrade.io/preserved-at`; deleting it is then up to you. Runs accumulate -
 there is currently no cluster-wide pruning of old `Backtest` objects or their PVCs - so clean up runs you no
 longer need with `kubectl delete backtest -l ...` once you've captured what you wanted from `status.results`, rather
 than leaving a sweep's full history to grow unbounded.

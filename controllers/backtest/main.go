@@ -100,6 +100,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
 
+	if err := r.releaseRetainedResults(ctx, &backtest); err != nil {
+		// Not on WorkloadReady: recordedOutcome goes by its reason, so a finished
+		// Backtest whose Job is reaped already would run all over again.
+		return r.failReconcile(ctx, &backtest, freqtradev1beta1.ConditionConfigResolved,
+			freqtradev1beta1.ReasonReconcileError,
+			fmt.Sprintf("failed to reconcile the ownership of the results PVC: %v", err), err)
+	}
+
 	jobName, err := r.reconcileResources(ctx, &backtest)
 	if err != nil {
 		reason := freqtradev1beta1.ReasonReconcileError
@@ -246,7 +254,8 @@ func recordedOutcome(backtest *freqtradev1beta1.Backtest) (workloadStatus, bool)
 		return workloadStatus{}, false
 	}
 	ws := workloadStatus{
-		message:        backtest.Status.Message,
+		// Not status.message, which failReconcile may have overwritten since.
+		message:        cond.Message,
 		startTime:      backtest.Status.StartTime,
 		completionTime: backtest.Status.CompletionTime,
 	}

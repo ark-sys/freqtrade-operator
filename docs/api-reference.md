@@ -2533,7 +2533,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `size` _[Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v/#quantity-resource-api)_ |  | 1Gi |  |
 | `storageClassName` _string_ | StorageClassName defaults to the cluster's default storage class when unset. |  |  |
-| `retentionPolicy` _string_ | RetentionPolicy decided once, at creation, like every other field<br />(the whole spec is immutable) - Delete GCs the results PVC when this<br />CR is deleted (the working manual reaper D10 documents); Retain<br />strips the owner reference instead, the same pattern<br />TradeBot.finalizers.go uses for freqtrade.io/preserve-data. | Delete | Enum: [Delete Retain] <br /> |
+| `retentionPolicy` _string_ | RetentionPolicy decided once, at creation, like every other field<br />(the whole spec is immutable) - Delete GCs the results PVC when this<br />CR is deleted (the working manual reaper D10 documents); Retain<br />creates it without an owner reference, so that it outlives this CR -<br />what freqtrade.io/preserve-data does for a TradeBot's own PVC. | Delete | Enum: [Delete Retain] <br /> |
 
 
 #### RiskManagementSpec

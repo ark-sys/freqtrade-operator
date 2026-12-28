@@ -34,6 +34,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&freqtradev1beta1.Backtest{}, builder.WithPredicates(backtestChanged)).
 		Owns(&corev1.Secret{}, builder.WithPredicates(ownedResourceChanged)).
 		Owns(&corev1.ConfigMap{}, builder.WithPredicates(ownedResourceChanged)).
+		// Doesn't see a results PVC under retentionPolicy: Retain, which has no
+		// owner reference. Nothing is lost: the PVC is applied once, right
+		// before the Job, and a later change to it has nothing to reconcile.
 		Owns(&corev1.PersistentVolumeClaim{}, builder.WithPredicates(ownedResourceChanged)).
 		Owns(&batchv1.Job{}, builder.WithPredicates(ownedResourceChanged)).
 		WithOptions(controller.Options{MaxConcurrentReconciles: defaultMaxConcurrentReconciles}).

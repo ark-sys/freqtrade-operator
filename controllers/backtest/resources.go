@@ -43,6 +43,35 @@ func (r *Reconciler) defaultImage() string {
 	return shared.DefaultFreqtradeImage
 }
 
+func retainsResults(backtest *freqtradev1beta1.Backtest) bool {
+	return resources.ResultsRetentionPolicy(backtest) == "Retain"
+}
+
+// releaseRetainedResults drops the owner reference a results PVC to retain
+// may still have from an operator up to v0.1.2, which only removed it on
+// deletion. Not part of reconcileResources, because that does nothing once
+// the Job exists or has finished.
+func (r *Reconciler) releaseRetainedResults(ctx context.Context, backtest *freqtradev1beta1.Backtest) error {
+	if !retainsResults(backtest) {
+		return nil
+	}
+	if err := shared.ReleasePVC(ctx, r.Client, backtest, resources.ResultsPVCName(backtest.Name)); err != nil {
+		return fmt.Errorf("failed to drop the owner reference of the retained results PVC: %w", err)
+	}
+	return nil
+}
+
+// applyResultsPVC applies the results PVC, owned by the Backtest unless
+// spec.results.retentionPolicy is Retain - see shared.ReleasePVC for why
+// leaving it to the finalizer to drop the reference isn't enough.
+func (r *Reconciler) applyResultsPVC(ctx context.Context, backtest *freqtradev1beta1.Backtest) error {
+	pvc := resources.BuildResultsPVC(*backtest)
+	if retainsResults(backtest) {
+		return shared.ApplyUnowned(ctx, r.Client, &pvc)
+	}
+	return shared.Apply(ctx, r.Client, backtest, &pvc)
+}
+
 // reconcileResources creates every resource a Backtest run needs, exactly
 // once. Unlike TradeBot's continuous apply-every-reconcile pattern, a
 // Backtest's spec never changes after creation (CEL, see
@@ -94,11 +123,10 @@ func (r *Reconciler) reconcileResources(
 		return "", fmt.Errorf("failed to apply strategy ConfigMap: %w", err)
 	}
 
-	resultsPVC := resources.BuildResultsPVC(*backtest)
-	if err := shared.Apply(ctx, r.Client, backtest, &resultsPVC); err != nil {
+	if err := r.applyResultsPVC(ctx, backtest); err != nil {
 		return "", fmt.Errorf("failed to apply results PVC: %w", err)
 	}
-	logger.V(1).Info("Results PVC applied", "name", resultsPVC.Name)
+	logger.V(1).Info("Results PVC applied", "name", resources.ResultsPVCName(backtest.Name))
 
 	if err := r.ensureSidecarRBAC(ctx, backtest.Namespace); err != nil {
 		return "", fmt.Errorf("failed to provision the results-collection sidecar's RBAC: %w", err)

@@ -66,6 +66,23 @@ sections above:
   [Config Secret backups](#config-secret-backups), which only concerns the *credential* Secret. Losing this PVC
   loses trade history and open-position bookkeeping, not funds directly, but back it up like any other stateful
   data your incident response would want after a node or cluster failure.
+- **Keeping the data of a deleted bot.** Deleting a `TradeBot` deletes its PVC, unless the `TradeBot` has the annotation
+  `freqtrade.io/preserve-data: "true"`. The PVC then has no owner reference, so it stays behind however the bot is
+  deleted (deleting the namespace still takes it), marked with `freqtrade.io/preserved-from` and
+  `freqtrade.io/preserved-at`. If you add the annotation just before deleting a bot, wait until
+  `kubectl get pvc <tradebot-name>-user-data -o jsonpath='{.metadata.ownerReferences}'` prints nothing. A new
+  `TradeBot` of the same name picks the PVC up, trade history included. Annotate that one too if the data should
+  outlive it as well: without the annotation it owns the PVC as soon as its config renders, and takes it along when
+  deleted, whatever an earlier bot left on it. The same goes for a bot you remove the annotation from. Until its config
+  has rendered once more, which takes a moment and needs a valid one, the PVC has no owner reference: if you delete the
+  bot before that, the PVC stays behind. Delete it yourself if you don't need it, or the next bot of that name starts on
+  the old trades.
+  Don't remove the owner reference by hand instead. A running bot sets it again. The annotation also works on a bot that
+  is already being deleted, as long as the PVC is still there and isn't being deleted itself.
+  A bot deleted with `--cascade=orphan` leaves its PVC behind like everything else, its `StatefulSet` with 0 replicas, so
+  the bot itself stops. If the operator is working on the bot at that very moment, because the bot was changed or its
+  pod restarted just before, some of it can be deleted after all, the PVC included. Give it a few seconds first. If you
+  need the data, don't rely on that: set the annotation, and check the owner reference as described above.
 - **Monitoring.** At minimum, alert on `freqtrade_bot_up == 0` (see [Bot introspection](monitoring.md#bot-introspection)) - it's
   the one signal that means "this bot has gone quiet and the operator can no longer confirm what it's doing."
   `freqtrade_operator_reconcile_errors_total` and the operator's own liveness/readiness are worth a second alert
