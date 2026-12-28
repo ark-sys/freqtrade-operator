@@ -21,6 +21,13 @@ tag as a starting point for the next section - a draft aid, not a substitute for
 
 ## [Unreleased]
 
+### Fixed
+- `use_order_book: false` in a `TradeBotConfig`'s `entry_pricing` or `exit_pricing` is rendered as `false`.
+  It came out as `true`, so the bot priced its orders off the order book although it was told not to. Only
+  configs that set it to `false` change: their bots restart once under `spec.updateStrategy: Auto`, and
+  report `ConfigDrift` until you restart them under `Manual`. `order_book_top` is still written next to it;
+  freqtrade ignores it when `use_order_book` is `false`.
+
 ## [0.1.2] - 2026-12-23
 
 **Upgrading restarts every `TradeBot` pod once**, several at the same time, `spec.updateStrategy: Manual`
