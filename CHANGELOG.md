@@ -21,6 +21,8 @@ tag as a starting point for the next section - a draft aid, not a substitute for
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-28
+
 **Before upgrading, look for `TradeBotConfig`s with `use_order_book: false` on Binance futures.** Their bots
 only run today because the operator wrote `true` instead (see below). With `false`, freqtrade refuses to start
 there: `Ticker pricing not available for Binance.` In freqtrade 2026.8 that goes for `binance` and `binanceusdm`
@@ -267,7 +269,8 @@ First tagged release.
   left in place as unreachable code.
 - Debug-oriented banner logging, full spec dumps, and stray `fmt.Println` calls from the reconcilers.
 
-[Unreleased]: https://github.com/ark-sys/freqtrade-operator/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/ark-sys/freqtrade-operator/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/ark-sys/freqtrade-operator/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/ark-sys/freqtrade-operator/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/ark-sys/freqtrade-operator/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/ark-sys/freqtrade-operator/releases/tag/v0.1.0
