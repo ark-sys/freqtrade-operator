@@ -337,6 +337,12 @@ func writePollResult(
 		cond := stateUnverifiedCondition()
 		if reachable.Status == metav1.ConditionTrue {
 			cond = runningCondition(fresh.State)
+			before := meta.FindStatusCondition(tradeBot.Status.Conditions, cond.Type)
+			if fresh.State == stateStopped && before != nil && before.Reason == freqtradev1alpha1.ReasonStateChangeFailed {
+				// It is still stopped because the start call failed. Nothing
+				// repeats that call, so its error has to stay.
+				return
+			}
 		}
 		meta.SetStatusCondition(&tradeBot.Status.Conditions, cond)
 	})

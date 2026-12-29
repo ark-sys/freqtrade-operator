@@ -31,7 +31,8 @@ tag as a starting point for the next section - a draft aid, not a substitute for
   reported as down then. Starting still waits for a reconcile that succeeds.
 - `StateReconciled` tells the truth about a bot that should be `Running`. When a poll finds it stopped, the condition is
   `False` with the new reason `BotNotRunning`, and `BotUnreachable` when a poll can't reach it. It used to stay `True` in both
-  cases until something else about the bot changed. A new bot also kept `BotUnreachable` after a poll had reached it. With
+  cases until something else about the bot changed. If the operator tried to start the bot and that failed, the condition
+  goes on saying so. A new bot also kept `BotUnreachable` after a poll had reached it. With
   `spec.introspection.enabled: false` the condition no longer keeps its last value.
   Nothing about starting changes. A bot that comes back stopped after a pod restart is still not started because of that:
   the operator can't tell it from one that somebody stopped by hand. Set `initial_state: running` in its
