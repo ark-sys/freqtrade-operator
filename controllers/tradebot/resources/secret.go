@@ -24,11 +24,16 @@ const (
 	nameLabelKey     = "name"
 )
 
+// ConfigSecretName is the name of the Secret BuildSecret creates.
+func ConfigSecretName(tradeBotName string) string {
+	return tradeBotName + "-config"
+}
+
 // BuildSecret creates a Secret for the bot's config.json
 func BuildSecret(tradeBot freqtradev1alpha1.TradeBot, secretData map[string]string) corev1.Secret {
 	return corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      tradeBot.Name + "-config",
+			Name:      ConfigSecretName(tradeBot.Name),
 			Namespace: tradeBot.Namespace,
 			Labels: map[string]string{
 				appLabelKey:              freqtradeAppName,
