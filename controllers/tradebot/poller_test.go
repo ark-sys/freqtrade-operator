@@ -31,12 +31,6 @@ func discardLogger(t *testing.T) logr.Logger {
 	return logr.Discard()
 }
 
-// stateRunning/stateStopped match BotStatus.State's enum values.
-const (
-	stateRunning = "running"
-	stateStopped = "stopped"
-)
-
 // pathPing etc. are the botclient endpoints these tests fake responses for.
 const (
 	pathPing       = "/api/v1/ping"
@@ -646,6 +640,9 @@ func TestScheduleDue_SetsIntrospectionDisabledCondition(t *testing.T) {
 	tradeBotBeta.Status.Conditions = []metav1.Condition{{
 		Type: freqtradev1alpha1.ConditionBotReachable, Status: metav1.ConditionTrue,
 		Reason: freqtradev1alpha1.ReasonAsExpected, LastTransitionTime: metav1.Now(),
+	}, {
+		Type: freqtradev1alpha1.ConditionStateReconciled, Status: metav1.ConditionTrue,
+		Reason: freqtradev1alpha1.ReasonAsExpected, LastTransitionTime: metav1.Now(),
 	}}
 	c := fake.NewClientBuilder().WithScheme(scheme).
 		WithObjects(tradeBot, tradeBotBeta).
@@ -684,6 +681,10 @@ func TestScheduleDue_SetsIntrospectionDisabledCondition(t *testing.T) {
 	}
 	if cond.Reason != freqtradev1alpha1.ReasonIntrospectionDisabled {
 		t.Errorf("expected reason %q, got %q", freqtradev1alpha1.ReasonIntrospectionDisabled, cond.Reason)
+	}
+	cond = meta.FindStatusCondition(got.Status.Conditions, freqtradev1alpha1.ConditionStateReconciled)
+	if cond == nil || cond.Reason != freqtradev1alpha1.ReasonBotUnreachable {
+		t.Errorf("expected StateReconciled not to claim anything without polls, got %+v", cond)
 	}
 }
 

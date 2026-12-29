@@ -511,24 +511,14 @@ func (r *Reconciler) reconcileState(
 	if tradeBotBeta.DeletionTimestamp != nil {
 		return 0, nil
 	}
-	desired := tradeBotBeta.Spec.State
-	if desired == "" {
-		// +kubebuilder:default=Running: a plain Get doesn't backfill CRD
-		// defaults onto an in-memory struct for an object stored before
-		// this field existed, so an explicit fallback is still needed here.
-		desired = freqtradev1beta1.TradeBotStateRunning
-	}
+	desired := desiredState(tradeBotBeta)
 
 	if !meta.IsStatusConditionTrue(tradeBot.Status.Conditions, freqtradev1alpha1.ConditionBotReachable) {
 		// Never retry-storm an unreachable bot (P4-4): rely entirely on
 		// the poller's own backoff to eventually flip BotReachable, rather
 		// than probing the bot a second way on top of it.
 		return 0, patchTradeBotStatus(ctx, r.Client, tradeBot, func() {
-			meta.SetStatusCondition(&tradeBot.Status.Conditions, metav1.Condition{
-				Type: freqtradev1alpha1.ConditionStateReconciled, Status: metav1.ConditionFalse,
-				Reason:  freqtradev1alpha1.ReasonBotUnreachable,
-				Message: "Bot is unreachable; desired state cannot be verified or enforced",
-			})
+			meta.SetStatusCondition(&tradeBot.Status.Conditions, stateUnverifiedCondition())
 		})
 	}
 
@@ -545,8 +535,8 @@ func (r *Reconciler) reconcileState(
 		// Back to Running before the next poll: "running" is no longer true.
 		observed = ""
 	}
-	if (desired == freqtradev1beta1.TradeBotStateRunning && observed == "running") ||
-		(desired == freqtradev1beta1.TradeBotStateStopped && observed == "stopped") {
+	if (desired == freqtradev1beta1.TradeBotStateRunning && observed == stateRunning) ||
+		(desired == freqtradev1beta1.TradeBotStateStopped && observed == stateStopped) {
 		return 0, patchTradeBotStatus(ctx, r.Client, tradeBot, func() {
 			meta.SetStatusCondition(&tradeBot.Status.Conditions, metav1.Condition{
 				Type: freqtradev1alpha1.ConditionStateReconciled, Status: metav1.ConditionTrue,
@@ -567,6 +557,39 @@ func (r *Reconciler) reconcileState(
 	}
 
 	return r.reconcileStateChange(ctx, tradeBot, botclient.New(botBaseURL(tradeBot), username, password), desired)
+}
+
+// stateUnverifiedCondition is StateReconciled for a bot that can't be reached.
+func stateUnverifiedCondition() metav1.Condition {
+	return metav1.Condition{
+		Type: freqtradev1alpha1.ConditionStateReconciled, Status: metav1.ConditionFalse,
+		Reason:  freqtradev1alpha1.ReasonBotUnreachable,
+		Message: "Bot is unreachable; desired state cannot be verified or enforced",
+	}
+}
+
+// polledRunningCondition is StateReconciled for a bot that should be Running,
+// after a poll. A poll must not get such a bot started. It can't tell one that
+// came back stopped after a restart from one that somebody stopped by hand:
+// freqtrade doesn't record a stop, and a restart right after one looks like any
+// other. It also stops itself after an error. A wrong start trades with money,
+// so all this does is not to claim that the bot runs.
+func polledRunningCondition(reachable metav1.Condition, observed string) metav1.Condition {
+	if reachable.Status != metav1.ConditionTrue {
+		return stateUnverifiedCondition()
+	}
+	if observed == stateRunning {
+		return metav1.Condition{
+			Type: freqtradev1alpha1.ConditionStateReconciled, Status: metav1.ConditionTrue,
+			Reason: freqtradev1alpha1.ReasonAsExpected,
+		}
+	}
+	return metav1.Condition{
+		Type: freqtradev1alpha1.ConditionStateReconciled, Status: metav1.ConditionFalse,
+		Reason: freqtradev1alpha1.ReasonBotNotRunning,
+		Message: "The bot is stopped: by hand, by freqtrade after an error, or because it came back that way after a " +
+			"restart. The operator can't tell which, so a poll doesn't get it started. Start it in FreqUI or Telegram",
+	}
 }
 
 // stopSentSincePoll reports whether tradeBot was sent a stop call after the

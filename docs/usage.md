@@ -141,11 +141,19 @@ with the config it was started with, and `Ready` says what is wrong. Only starti
 to `Running` meanwhile starts once the operator can reconcile it again. As long as the `Strategy` or `TradeBotConfig` is
 missing, the webhook refuses every change to the bot, `state` included, so stop one that isn't `Stopped` yet by hand.
 
-**`Running`**, the default, doesn't bring a bot back at once. One that you stop by hand, in FreqUI or Telegram, stays
-stopped at first, and `StateReconciled` can still say `True`. But the operator starts it again whenever it next has a
-reason to look at the bot: a change to its spec, annotations, config or strategy, or a restart of the operator itself, so
-also an operator upgrade. Set `state: Stopped` on a bot that has to stay stopped. Don't count on the operator after a pod
-restart either: a bot whose config doesn't say `initial_state: running` comes back stopped and can stay that way.
+**`Running`**, the default, doesn't bring a bot back at once. A poll that finds the bot stopped never starts it. It only
+sets `StateReconciled` to `False` with the reason `BotNotRunning`. The bot can be stopped because you did that in FreqUI
+or Telegram, because freqtrade stopped itself after an error, or because its pod restarted: a bot whose config doesn't
+say `initial_state: running` comes back stopped. The operator can't tell these apart. freqtrade doesn't record who
+stopped it or when, and if you stop a bot and restart its pod before the next poll, that looks like a crash. A wrong start
+trades with your money, so the operator doesn't guess. If a bot has to trade again after a pod restart without you, set
+`spec.advanced.initial_state: running` in its `TradeBotConfig`. That is a config change like any other, so
+`spec.updateStrategy: Auto` restarts the bot for it.
+
+A bot you stopped by hand doesn't stay stopped either. The operator starts it again whenever it next has another reason to
+look at the bot: a change to its spec, annotations, config or strategy, a restart of its pod after a poll has seen it
+stopped, or a restart of the operator itself, so also an operator upgrade. Set `state: Stopped` on a bot that has to stay
+stopped.
 
 The operator only ever calls start/stop - never anything that opens or closes a position (force-exiting,
 force-buying, or force-entering a trade); those stay with you. It also never acts on a bot it can't currently

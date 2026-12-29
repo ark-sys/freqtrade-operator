@@ -80,7 +80,7 @@ var stoppedBotPolled = predicate.Funcs{
 		if !meta.IsStatusConditionTrue(conditions, freqtradev1alpha1.ConditionBotReachable) {
 			return reconciled == nil || reconciled.Reason != freqtradev1alpha1.ReasonBotUnreachable
 		}
-		return bot.State != "stopped" || reconciled == nil || reconciled.Status != metav1.ConditionTrue
+		return bot.State != stateStopped || reconciled == nil || reconciled.Status != metav1.ConditionTrue
 	},
 }
 

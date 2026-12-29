@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	freqtradev1alpha1 "github.com/ark-sys/freqtrade-operator/api/v1alpha1"
+	freqtradev1beta1 "github.com/ark-sys/freqtrade-operator/api/v1beta1"
 	"github.com/ark-sys/freqtrade-operator/controllers/shared"
 	"github.com/ark-sys/freqtrade-operator/controllers/tradebot/botclient"
 	"github.com/ark-sys/freqtrade-operator/controllers/tradebot/resources"
@@ -45,6 +46,12 @@ const (
 	// sequential calls), not just a single HTTP request - botclient's own
 	// 5s per-request timeout already bounds each of those individually.
 	pollTimeout = 20 * time.Second
+)
+
+// What freqtrade calls its states, also in status.bot.state.
+const (
+	stateRunning = "running"
+	stateStopped = "stopped"
 )
 
 // BotPoller polls every trade-mode TradeBot's own freqtrade REST API on its
@@ -233,6 +240,7 @@ func hasIntrospectionDisabledCondition(tradeBot *freqtradev1alpha1.TradeBot) boo
 // promises this stays neither True nor False, distinct from an actual poll
 // failure, and status.bot is deliberately left untouched (possibly stale,
 // but the condition itself is what tells a reader not to trust it).
+// StateReconciled would be stale as well, so it goes back to unverified.
 func (p *BotPoller) setIntrospectionDisabledCondition(
 	ctx context.Context, logger logr.Logger, tradeBot *freqtradev1alpha1.TradeBot,
 ) {
@@ -244,6 +252,7 @@ func (p *BotPoller) setIntrospectionDisabledCondition(
 			Message:            "spec.introspection.enabled is false; the operator is not polling this bot",
 			ObservedGeneration: tradeBot.Generation,
 		})
+		meta.SetStatusCondition(&tradeBot.Status.Conditions, stateUnverifiedCondition())
 	})
 	if err != nil {
 		logger.Error(err, "failed to set IntrospectionDisabled condition", "tradebot", client.ObjectKeyFromObject(tradeBot))
@@ -305,12 +314,26 @@ func (p *BotPoller) pollOne(ctx context.Context, logger logr.Logger, key types.N
 	p.recordMetrics(key, &tradeBot, freshStatus, reachable, exchange, balance)
 	p.updateBackoff(key, &tradeBot, reachable)
 
-	if err := patchTradeBotStatus(ctx, p.Client, &tradeBot, func() {
-		tradeBot.Status.Bot = mergeBotStatus(tradeBot.Status.Bot, freshStatus, reachable, metav1.Now())
-		meta.SetStatusCondition(&tradeBot.Status.Conditions, reachable)
-	}); err != nil {
+	if err := writePollResult(ctx, p.Client, &tradeBot, freshStatus, reachable, metav1.Now()); err != nil {
 		logger.Error(err, "failed to patch TradeBot status after poll", "tradebot", key)
 	}
+}
+
+// writePollResult writes what a poll found to tradeBot's status. For a bot that
+// should be Running that includes StateReconciled: no poll result starts a
+// reconcile for one (see stoppedBotPolled), so nothing else would update it.
+func writePollResult(
+	ctx context.Context, c client.Client, tradeBot *freqtradev1alpha1.TradeBot,
+	fresh *freqtradev1alpha1.BotStatus, reachable metav1.Condition, now metav1.Time,
+) error {
+	return patchTradeBotStatusForState(ctx, c, tradeBot, func(desired string) {
+		tradeBot.Status.Bot = mergeBotStatus(tradeBot.Status.Bot, fresh, reachable, now)
+		meta.SetStatusCondition(&tradeBot.Status.Conditions, reachable)
+		if desired == freqtradev1beta1.TradeBotStateRunning {
+			meta.SetStatusCondition(&tradeBot.Status.Conditions,
+				polledRunningCondition(reachable, tradeBot.Status.Bot.State))
+		}
+	})
 }
 
 // mergeBotStatus computes the new status.bot from this poll attempt's
@@ -494,7 +517,7 @@ func (p *BotPoller) recordMetrics(
 		return
 	}
 	state := 0.0
-	if botStatus.State == "running" {
+	if botStatus.State == stateRunning {
 		state = 1
 	}
 	shared.BotState.With(labels).Set(state)

@@ -38,12 +38,30 @@ import (
 func patchTradeBotStatus(
 	ctx context.Context, c client.Client, tradeBot *freqtradev1alpha1.TradeBot, mutate func(),
 ) error {
+	return patchTradeBotStatusForState(ctx, c, tradeBot, func(string) { mutate() })
+}
+
+// patchTradeBotStatusForState is patchTradeBotStatus for a status that depends
+// on spec.state: mutate gets the one of the copy that is written, so a change
+// in between is a conflict and mutate runs again.
+func patchTradeBotStatusForState(
+	ctx context.Context, c client.Client, tradeBot *freqtradev1alpha1.TradeBot, mutate func(desired string),
+) error {
 	beta := &freqtradev1beta1.TradeBot{ObjectMeta: metav1.ObjectMeta{Name: tradeBot.Name, Namespace: tradeBot.Namespace}}
 	return shared.PatchStatus(ctx, c, beta, func() {
 		copyTradeBotStatusFromBeta(tradeBot, beta)
-		mutate()
+		mutate(desiredState(beta))
 		copyTradeBotStatusToBeta(beta, tradeBot)
 	})
+}
+
+// desiredState returns spec.state. A plain Get doesn't backfill the CRD default
+// for an object stored before the field existed, so this does.
+func desiredState(tradeBot *freqtradev1beta1.TradeBot) string {
+	if tradeBot.Spec.State == "" {
+		return freqtradev1beta1.TradeBotStateRunning
+	}
+	return tradeBot.Spec.State
 }
 
 // copyTradeBotStatusFromBeta and copyTradeBotStatusToBeta copy
