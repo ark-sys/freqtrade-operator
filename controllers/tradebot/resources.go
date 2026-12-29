@@ -158,7 +158,9 @@ func (r *Reconciler) reconcileResources(
 		*tradeBot, r.defaultImage(), strategy.Spec.Name, configSecret.Name, strategyConfigMap.Name, pvc.Name,
 		rollout.templateHash,
 	)
-	sts.Annotations = map[string]string{resources.RunningConfigAnnotation: rollout.running.String()}
+	if rollout.annotated {
+		sts.Annotations = map[string]string{resources.RunningConfigAnnotation: rollout.running.String()}
+	}
 	outcome.resolvedImage = sts.Spec.Template.Spec.Containers[0].Image
 	if err := shared.Apply(ctx, r.Client, tradeBot, &sts); err != nil {
 		logger.Error(err, "Failed to apply StatefulSet")

@@ -23,7 +23,8 @@ const ConfigHashAnnotation = "freqtrade.io/config-hash"
 
 // RunningConfigAnnotation records, on the StatefulSet itself, the hash of the
 // config the bot's pod runs. It isn't on the pod template, so writing it
-// doesn't restart anything. An operator up to v0.1.3 doesn't write it.
+// doesn't restart anything. It is missing until that can differ from
+// ConfigHashAnnotation, and an operator up to v0.1.3 doesn't write it.
 const RunningConfigAnnotation = "freqtrade.io/running-config"
 
 // BuildStatefulSet creates a StatefulSet for the bot, merging App.PodSpec

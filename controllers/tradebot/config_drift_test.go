@@ -269,6 +269,9 @@ var _ = Describe("config drift after a restart", func() {
 	It("clears when the pod is replaced, and comes back with the next change", func(ctx SpecContext) {
 		key := createBotWithPod(ctx, "drift-restart")
 		generation := getStatefulSet(ctx, key).Generation
+		// The upgrade of a running bot starts out like this, too. Another write
+		// would only reconcile each of them once more.
+		Expect(getStatefulSet(ctx, key).Annotations).NotTo(HaveKey(resources.RunningConfigAnnotation))
 
 		changeConfig(ctx, key, "200")
 		Expect(drift(ctx, key)(Default)).To(Equal(metav1.ConditionTrue))

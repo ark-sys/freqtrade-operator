@@ -93,6 +93,10 @@ type configRollout struct {
 	// different one than before restarts the pod.
 	templateHash string
 	running      runningConfig
+	// annotated is whether the StatefulSet carries running as annotation. It
+	// goes without as long as the pod template's hash says the same, so an
+	// upgrade doesn't write to the StatefulSet of each bot.
+	annotated bool
 	// drift is whether the pod still needs a restart. Always false under
 	// spec.updateStrategy: Auto, which restarts it with this very rollout.
 	drift bool
@@ -122,16 +126,20 @@ func (r *Reconciler) planConfigRollout(
 		return configRollout{}, fmt.Errorf("failed to get StatefulSet: %w", err)
 	}
 	plan := configRollout{templateHash: sts.Spec.Template.Annotations[resources.ConfigHashAnnotation]}
+	var recorded string
+	recorded, plan.annotated = sts.Annotations[resources.RunningConfigAnnotation]
 	if plan.templateHash == "" {
+		upToDate.annotated = plan.annotated
 		return upToDate, nil
 	}
 
 	reported := meta.FindStatusCondition(tradeBot.Status.Conditions, freqtradev1alpha1.ConditionConfigDrift)
 	drifted := reported != nil && reported.Status == metav1.ConditionTrue
-	if annotation, ok := sts.Annotations[resources.RunningConfigAnnotation]; ok {
-		plan.running = parseRunningConfig(annotation)
+	if plan.annotated {
+		plan.running = parseRunningConfig(recorded)
 	} else {
-		plan.running = runningConfig{hash: plan.templateHash}
+		recorded = plan.templateHash
+		plan.running = runningConfig{hash: recorded}
 		// Up to v0.1.3, ConfigDrift stayed True from the first change on, however
 		// often the pod restarted. So the template's hash is good until then.
 		if drifted {
@@ -149,6 +157,9 @@ func (r *Reconciler) planConfigRollout(
 		return configRollout{}, fmt.Errorf("failed to get the bot's pod: %w", err)
 	}
 	plan.running, plan.drift = plan.running.observe(rendered, changedAt, drifted, tradeBot.Name, &pod)
+	if plan.running.String() != recorded {
+		plan.annotated = true
+	}
 
 	if plan.drift && tradeBot.Spec.UpdateStrategy == "Auto" {
 		if plan.templateHash == rendered {
@@ -156,7 +167,7 @@ func (r *Reconciler) planConfigRollout(
 			// of the template is back. Its plain hash would be no template diff.
 			upToDate.templateHash = fmt.Sprintf("%s-%d", rendered, changedAt.Unix())
 		}
-		upToDate.restarts = true
+		upToDate.annotated, upToDate.restarts = true, true
 		return upToDate, nil
 	}
 	return plan, nil

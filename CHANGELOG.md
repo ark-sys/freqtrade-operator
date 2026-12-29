@@ -28,9 +28,9 @@ tag as a starting point for the next section - a draft aid, not a substitute for
   said `False` while the bot still ran the other one. The condition now follows what the pod runs, whatever restarted it.
   [Config changes and restarts](docs/usage.md#config-changes-and-restarts) has the two cases the operator can't tell.
   Setting `Auto` no longer restarts a bot that already runs the current config.
-  The upgrade doesn't restart any bot. A `ConfigDrift` that a restart has already cured clears with it. To keep track,
-  the operator writes the annotation `freqtrade.io/running-config` on each bot's `StatefulSet`, and it now reads the
-  bot's pod, for which it already had the permission.
+  To keep track, the operator reads the bot's pod, for which it already had the permission, and once a bot's config
+  changes, it writes the annotation `freqtrade.io/running-config` on the bot's `StatefulSet`.
+  The upgrade doesn't restart any bot. A `ConfigDrift` that a restart has already cured clears with it.
 
 ## [0.1.3] - 2026-12-28
 

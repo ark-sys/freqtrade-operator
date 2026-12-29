@@ -147,6 +147,9 @@ func TestPlanConfigRollout(t *testing.T) {
 			if got.drift != tt.wantDrift || got.restarts != tt.wantRestarts {
 				t.Errorf("got drift=%v restarts=%v, want %v and %v", got.drift, got.restarts, tt.wantDrift, tt.wantRestarts)
 			}
+			if want := tt.running != "" || tt.wantRunning != tt.wantTemplate; got.annotated != want {
+				t.Errorf("got annotated=%v, want %v", got.annotated, want)
+			}
 		})
 	}
 
