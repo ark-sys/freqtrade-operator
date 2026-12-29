@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	freqtradev1alpha1 "github.com/ark-sys/freqtrade-operator/api/v1alpha1"
 	"github.com/ark-sys/freqtrade-operator/controllers/shared"
@@ -338,6 +339,67 @@ func TestBuildPod_InitUserDataIsPinnedAndSized(t *testing.T) {
 			}
 			if !reflect.DeepEqual(initUserData.Resources, shared.InitUserDataResources()) {
 				t.Errorf("expected the shared init-user-data resources, got %+v", initUserData.Resources)
+			}
+		})
+	}
+}
+
+// TestConfigReadWindow_RestartInTheSamePod: a container that restarts reads
+// newer files only if it reads the ones the kubelet refreshes.
+func TestConfigReadWindow_RestartInTheSamePod(t *testing.T) {
+	created := metav1.Unix(1_000_000, 0)
+	started := metav1.NewTime(created.Add(24 * time.Hour))
+	refreshed := started.Add(-volumeRefreshDelay)
+
+	tests := []struct {
+		name     string
+		override *freqtradev1alpha1.PodSpec
+		restarts int32
+		wantFrom time.Time
+	}{
+		{name: "first start", wantFrom: created.Time},
+		{name: "restarted", restarts: 1, wantFrom: refreshed},
+		{
+			name: "restarted, and an init container prepares the config", restarts: 1, wantFrom: created.Time,
+			override: &freqtradev1alpha1.PodSpec{
+				Volumes: []corev1.Volume{
+					{Name: "prepared", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+					{Name: "config", VolumeSource: corev1.VolumeSource{
+						Secret: &corev1.SecretVolumeSource{SecretName: ConfigSecretName(testBotName)},
+					}},
+				},
+				VolumeMounts: []corev1.VolumeMount{
+					{Name: "prepared", MountPath: "/config"}, {Name: "prepared", MountPath: "/strategy"},
+				},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tradeBot := freqtradev1alpha1.TradeBot{
+				ObjectMeta: metav1.ObjectMeta{Name: testBotName},
+				Spec:       freqtradev1alpha1.TradeBotSpec{App: &freqtradev1alpha1.TBAppConfig{PodSpec: tt.override}},
+			}
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{CreationTimestamp: created},
+				Spec: BuildPod(tradeBot, testImage, "MyStrategy", ConfigSecretName(testBotName),
+					StrategyConfigMapName(testBotName), "my-pvc", nil),
+				Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{
+					{Name: "sidecar", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}},
+					{Name: "freqtrade", RestartCount: tt.restarts, State: corev1.ContainerState{
+						Running: &corev1.ContainerStateRunning{StartedAt: started},
+					}},
+				}},
+			}
+			from, to, running := ConfigReadWindow(testBotName, pod)
+			if !running {
+				t.Fatal("expected a running container")
+			}
+			if !from.Equal(tt.wantFrom) {
+				t.Errorf("got a window from %v, want %v", from, tt.wantFrom)
+			}
+			if !to.After(started.Time) {
+				t.Errorf("got a window until %v, but the bot reads its config after it has started at %v", to, started)
 			}
 		})
 	}
