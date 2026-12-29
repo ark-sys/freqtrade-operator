@@ -101,11 +101,24 @@ and restarting a bot that's holding open positions is a decision this operator w
   ```
   kubectl rollout restart statefulset/<name> -n <namespace>
   ```
-  (or set `spec.updateStrategy: Auto`, which the operator applies itself, clearing `ConfigDrift` in the process).
-  After `rollout restart` the bot runs the new config, but `ConfigDrift` stays `True`.
+  (or set `spec.updateStrategy: Auto`, and the operator restarts the bot itself, unless its pod already runs the new config).
+  `ConfigDrift` clears once a pod that was created after the change runs. It doesn't matter what replaced the old pod:
+  this command, `kubectl delete pod`, or the loss of its node.
 - **`Auto`.** The operator writes the new config's hash onto the StatefulSet's pod template annotations itself, and
   Kubernetes' own rolling update carries out the restart - no `ConfigDrift` ever appears, since the operator keeps the
   template current on its own.
+
+In two cases `ConfigDrift` can be `True` for a bot that already runs the right config. It stays `True` until the pod is
+replaced:
+
+- The container restarted inside the same pod, for example after a crash or a reboot of the node, less than five minutes
+  after the change. Kubernetes updates the files in a running pod with a delay, so the bot may have read the old ones, and
+  the operator can't tell. A restart later than that clears the condition. If `spec.app.pod` mounts something else at
+  `/config` or `/strategy`, only a new pod does.
+- You took a change back, and the bot had started less than five minutes before that change. It may have read either.
+
+A config you reload by hand (`/reload_config` in Telegram or the API) doesn't count at all, because the operator doesn't
+see it: `ConfigDrift` is about the config the bot started with.
 
 Use `Auto` for bots where a config change should always take effect immediately (e.g. paper-trading/dry-run bots with no
 open positions to protect). Use `Manual` - or leave the field unset - for anything live, and restart it on your own schedule

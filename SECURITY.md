@@ -17,7 +17,8 @@ this before deploying it against a real exchange account.
 The manager runs under one ClusterRole scoped to the specific resource types it manages: this operator's own CRDs
 (`tradebots`, `tradebotconfigs`, `strategies`, `frequis`, `backtests`), the workloads it builds
 (`statefulsets`, `jobs`, `services`, `networkpolicies`), `secrets` and `configmaps` it reads and renders, `events`
-it emits, and (for the [Backtest results sidecar](docs/backtesting.md#backtest-runs-v1beta1)) a narrowly-scoped
+it emits, `pods` (only `get`: its own, and each bot's to tell which config it runs), and (for the
+[Backtest results sidecar](docs/backtesting.md#backtest-runs-v1beta1)) a narrowly-scoped
 `serviceaccounts`/`roles`/`rolebindings` grant limited to `configmaps` in the sidecar's own namespace. There is no
 `get`/`list` on arbitrary cluster resources, and no access to `pods/exec` or `pods/log` (deliberately - see
 [Config Secret backups](docs/operations.md#config-secret-backups) for why `pods/log` in particular was ruled out for result

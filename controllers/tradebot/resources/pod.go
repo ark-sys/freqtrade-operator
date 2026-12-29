@@ -3,6 +3,7 @@ package resources
 
 import (
 	"reflect"
+	"time"
 
 	freqtradev1alpha1 "github.com/ark-sys/freqtrade-operator/api/v1alpha1"
 	"github.com/ark-sys/freqtrade-operator/controllers/shared"
@@ -18,6 +19,25 @@ const freqCommandTrade = "trade"
 // userDataVolumeName is the shared volume the main container and
 // init-user-data both mount at /freqtrade/user_data.
 const userDataVolumeName = "user-data"
+
+// Where the main container finds config.json and the strategy script.
+const (
+	configMountPath   = "/config"
+	strategyMountPath = "/strategy"
+)
+
+// volumeRefreshDelay is how old the config and the strategy that a container
+// reads in a running pod can be. The kubelet refreshes both when it syncs the
+// pod, which is every 60 to 90 seconds by default, from a cache that can be
+// another 60 seconds behind. Nothing tells the operator how a kubelet is
+// configured, so this is twice that. The files can be older only on a node that
+// is cut off from the API server, and nothing shows that afterwards.
+const volumeRefreshDelay = 5 * time.Minute
+
+// PodName is the name of the bot's only pod.
+func PodName(tradeBotName string) string {
+	return tradeBotName + "-0"
+}
 
 // BuildPod constructs the PodSpec for a TradeBot's long-running trading
 // StatefulSet pod.
@@ -81,8 +101,8 @@ func BuildPod(
 	}
 
 	mainMounts := []corev1.VolumeMount{
-		{Name: "config", MountPath: "/config", ReadOnly: true},
-		{Name: "strategy", MountPath: "/strategy", ReadOnly: true},
+		{Name: "config", MountPath: configMountPath, ReadOnly: true},
+		{Name: "strategy", MountPath: strategyMountPath, ReadOnly: true},
 		{Name: userDataVolumeName, MountPath: "/freqtrade/user_data"},
 	}
 
@@ -248,4 +268,59 @@ func mergePodSpecOverrides(defaultPodSpec corev1.PodSpec, override *freqtradev1a
 	}
 
 	return defaultPodSpec
+}
+
+// ConfigReadWindow returns the time span the config and strategy that a bot's
+// pod runs are from: what the bot read was in the Secret and ConfigMap at some
+// moment in it. running is false if there is no such container right now.
+//
+// A new pod gets both from the API server, so they can't be older than the pod.
+// A container that restarts in the same pod finds the files that are there, and
+// those can be older than itself. It gets the benefit of a later start only if
+// it reads the mounted files: with spec.app.pod an init container can prepare a
+// config of its own, and init containers don't run again with it.
+//
+// The bot reads both a while after its container has started, so the span ends
+// later than that.
+func ConfigReadWindow(tradeBotName string, pod *corev1.Pod) (from, to time.Time, running bool) {
+	for _, status := range pod.Status.ContainerStatuses {
+		if status.Name != freqtradeAppName || status.State.Running == nil {
+			continue
+		}
+		started := status.State.Running.StartedAt.Time
+		from = pod.CreationTimestamp.Time
+		// Not for the first start: pulling the image can take any time, and the
+		// kubelet doesn't refresh the files meanwhile.
+		if status.RestartCount > 0 && readsMountedConfig(tradeBotName, &pod.Spec) {
+			if refreshed := started.Add(-volumeRefreshDelay); refreshed.After(from) {
+				from = refreshed
+			}
+		}
+		return from, started.Add(volumeRefreshDelay), true
+	}
+	return time.Time{}, time.Time{}, false
+}
+
+// readsMountedConfig reports whether the main container has the config Secret
+// and the strategy ConfigMap mounted where BuildPod mounts them.
+func readsMountedConfig(tradeBotName string, podSpec *corev1.PodSpec) bool {
+	volumes := make(map[string]corev1.VolumeSource, len(podSpec.Volumes))
+	for _, volume := range podSpec.Volumes {
+		volumes[volume.Name] = volume.VolumeSource
+	}
+	var config, strategy bool
+	for _, container := range podSpec.Containers {
+		if container.Name != freqtradeAppName {
+			continue
+		}
+		for _, mount := range container.VolumeMounts {
+			switch volume := volumes[mount.Name]; mount.MountPath {
+			case configMountPath:
+				config = volume.Secret != nil && volume.Secret.SecretName == ConfigSecretName(tradeBotName)
+			case strategyMountPath:
+				strategy = volume.ConfigMap != nil && volume.ConfigMap.Name == StrategyConfigMapName(tradeBotName)
+			}
+		}
+	}
+	return config && strategy
 }

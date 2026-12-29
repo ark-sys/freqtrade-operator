@@ -16,7 +16,15 @@ import (
 // existing value back through BuildStatefulSet instead of the fresh one, so
 // this annotation - and therefore the template - doesn't change (see
 // reconcileResources).
+//
+// So under Manual it says nothing about a pod that has been restarted since.
+// RunningConfigAnnotation does.
 const ConfigHashAnnotation = "freqtrade.io/config-hash"
+
+// RunningConfigAnnotation records, on the StatefulSet itself, the hash of the
+// config the bot's pod runs. It isn't on the pod template, so writing it
+// doesn't restart anything. An operator up to v0.1.3 doesn't write it.
+const RunningConfigAnnotation = "freqtrade.io/running-config"
 
 // BuildStatefulSet creates a StatefulSet for the bot, merging App.PodSpec
 // overrides. image is the resolved freqtrade image (see BuildPod).

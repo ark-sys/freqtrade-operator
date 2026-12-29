@@ -35,8 +35,8 @@ type Reconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
 
-	// APIReader reads past the cache, for deletedMeanwhile and
-	// isBeingOrphaned. SetupWithManager sets it to the manager's own when
+	// APIReader reads past the cache, for deletedMeanwhile, isBeingOrphaned
+	// and planConfigRollout. SetupWithManager sets it to the manager's own when
 	// it's nil.
 	APIReader client.Reader
 
@@ -186,6 +186,7 @@ func keys(m map[string]string) []string {
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
+// +kubebuilder:rbac:groups="",resources=pods,verbs=get
 
 // Reconcile handles the reconciliation loop for TradeBot resources
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {

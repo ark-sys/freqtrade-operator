@@ -21,6 +21,17 @@ tag as a starting point for the next section - a draft aid, not a substitute for
 
 ## [Unreleased]
 
+### Fixed
+- `ConfigDrift` clears once the bot's pod runs the new config. Under `spec.updateStrategy: Manual` it stayed `True` after
+  `kubectl rollout restart`, and so did `freqtrade_operator_config_drift`, which looked as if the bot needed another
+  restart. The opposite was wrong as well: if you restarted a bot and then went back to its earlier config, the condition
+  said `False` while the bot still ran the other one. The condition now follows what the pod runs, whatever restarted it.
+  [Config changes and restarts](docs/usage.md#config-changes-and-restarts) has the two cases the operator can't tell.
+  Setting `Auto` no longer restarts a bot that already runs the current config.
+  The upgrade doesn't restart any bot. A `ConfigDrift` that a restart has already cured clears with it. To keep track,
+  the operator writes the annotation `freqtrade.io/running-config` on each bot's `StatefulSet`, and it now reads the
+  bot's pod, for which it already had the permission.
+
 ## [0.1.3] - 2026-12-28
 
 **Before upgrading, look for `TradeBotConfig`s with `use_order_book: false` on Binance futures.** Their bots

@@ -92,4 +92,5 @@ sections above:
   (the default) is the right choice for anything holding open positions, since it never restarts a bot out from
   under itself, but that also means a `TradeBotConfig` edit silently does nothing to the running bot until someone
   acts on the `ConfigDrift` condition. Alert on `freqtrade_operator_config_drift == 1` if a stale-but-unnoticed
-  config is a risk for your bots.
+  config is a risk for your bots. The alert ends by itself once a new pod of the bot runs, so if it goes on after a
+  restart, read [when it can't tell](usage.md#config-changes-and-restarts) before you restart the bot again.
