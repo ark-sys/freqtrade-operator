@@ -138,8 +138,9 @@ or up to ten times that if polls failed while the bot was down. A bot you create
 polls (`spec.introspection.enabled: false`) the operator doesn't notice that a bot runs again. The operator also stops a
 bot it can't reconcile, because a `Strategy` or `TradeBotConfig` is missing or the config is invalid. Such a bot runs on
 with the config it was started with, and `Ready` says what is wrong. Only starting has to wait: a bot that you set back
-to `Running` meanwhile starts once the operator can reconcile it again. As long as the `Strategy` or `TradeBotConfig` is
-missing, the webhook refuses every change to the bot, `state` included, so stop one that isn't `Stopped` yet by hand.
+to `Running` meanwhile starts once the operator can reconcile it again, if the last poll before that reached it. As long
+as the `Strategy` or `TradeBotConfig` is missing, the webhook refuses every change to the bot, `state` included, so stop
+one that isn't `Stopped` yet by hand.
 
 **`Running`**, the default, doesn't bring a bot back at once. A poll that finds the bot stopped never starts it. It only
 sets `StateReconciled` to `False` with the reason `BotNotRunning`. The bot can be stopped because you did that in FreqUI

@@ -42,10 +42,11 @@ spec:
 
 Polling needs `spec.apiServer` configured on the bot's `TradeBotConfig` with Basic Auth credentials the operator can
 read back (`secretRef` or, deprecated, the plaintext `username`/`password` fields) - the same credentials
-[Credentials](usage.md#credentials) already covers. If the `TradeBotConfig` or that Secret is deleted, the operator goes
-on with the credentials in the `config.json` it last rendered for the bot, so `BotReachable` stays `True`. A bot
-with no `apiServer` section at all just fails every poll attempt and reports `BotReachable=False` - set
-`spec.introspection.enabled: false` on it to silence that instead.
+[Credentials](usage.md#credentials) already covers. If the `TradeBotConfig` or that Secret is deleted, the operator can't
+log in, and `BotReachable` turns `False` although the bot runs on. Only for a bot with `spec.state: Stopped` does it use
+the credentials in the `config.json` it last rendered, because it has to
+[keep that one stopped](usage.md#bot-state-control). A bot with no `apiServer` section at all just fails every poll
+attempt and reports `BotReachable=False` - set `spec.introspection.enabled: false` on it to silence that instead.
 
 `status.bot` (`state`, `version`, `dryRun`, `openTrades`, `maxOpenTrades`, `totalProfitAbs`, `totalProfitPct`,
 `lastPollTime`, `lastPollError`) reflects the most recent **successful** poll - a bot that goes temporarily

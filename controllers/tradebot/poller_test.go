@@ -581,7 +581,8 @@ func TestResolveCredentials_SecretRefOverridesPlaintext(t *testing.T) {
 }
 
 // A running bot doesn't notice that its TradeBotConfig, or the Secret that
-// names, is gone. The operator has to reach it all the same, to stop it.
+// names, is gone. The operator has to reach it all the same if it should be
+// Stopped, and only then.
 func TestResolveCredentials_FallsBackToTheRenderedConfig(t *testing.T) {
 	tradeBot := &freqtradev1alpha1.TradeBot{
 		ObjectMeta: metav1.ObjectMeta{Name: "my-bot", Namespace: "trading"},
@@ -595,22 +596,32 @@ func TestResolveCredentials_FallsBackToTheRenderedConfig(t *testing.T) {
 	withSecretRef.Spec.APIServer = &freqtradev1alpha1.APIServerConfig{SecretRef: "api-creds"}
 	const rendered = `{"api_server":{"username":"me","password":"pass"},"exchange":{"name":"binance"}}`
 
+	const stopped = freqtradev1beta1.TradeBotStateStopped
+
 	for _, tt := range []struct {
 		name     string
+		state    string
 		config   *freqtradev1alpha1.TradeBotConfig
 		rendered string
 		wantErr  bool
 	}{
-		{name: "TradeBotConfig missing", rendered: rendered},
-		{name: "its Secret missing", config: withSecretRef, rendered: rendered},
-		{name: "never rendered", wantErr: true},
-		{name: "rendered without an api_server", rendered: `{"exchange":{"name":"binance"}}`, wantErr: true},
-		{name: "not JSON", rendered: `{`, wantErr: true},
+		{name: "TradeBotConfig missing", state: stopped, rendered: rendered},
+		{name: "its Secret missing", state: stopped, config: withSecretRef, rendered: rendered},
+		{name: "never rendered", state: stopped, wantErr: true},
+		{name: "rendered without an api_server", state: stopped, rendered: `{"exchange":{"name":"binance"}}`, wantErr: true},
+		{name: "not JSON", state: stopped, rendered: `{`, wantErr: true},
 		// The user took it out, which is no reason to look elsewhere.
-		{name: "TradeBotConfig without apiServer", config: tradeBotConfig, rendered: rendered, wantErr: true},
+		{name: "TradeBotConfig without apiServer", state: stopped, config: tradeBotConfig, rendered: rendered, wantErr: true},
+		{name: "should run, TradeBotConfig missing", state: freqtradev1beta1.TradeBotStateRunning, rendered: rendered,
+			wantErr: true},
+		{name: "should run, its Secret missing", state: freqtradev1beta1.TradeBotStateRunning, config: withSecretRef,
+			rendered: rendered, wantErr: true},
+		{name: "stored before spec.state existed", rendered: rendered, wantErr: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			builder := fake.NewClientBuilder().WithScheme(newPollerTestScheme(t))
+			beta := betaMirrorOf(tradeBot)
+			beta.Spec.State = tt.state
+			builder := fake.NewClientBuilder().WithScheme(newPollerTestScheme(t)).WithObjects(beta)
 			if tt.config != nil {
 				builder = builder.WithObjects(tt.config)
 			}

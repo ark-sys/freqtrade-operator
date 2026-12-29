@@ -26,9 +26,9 @@ tag as a starting point for the next section - a draft aid, not a substitute for
   `TradeBotConfig` is missing or the config is invalid. It traded on, and `StateReconciled` could still say `True`. As
   before, the first poll that finds it running gets it stopped, and again once per poll until it stays stopped. `Ready`,
   the events and the retries report the problem as they did. If the `TradeBotConfig` or the Secret with the API credentials
-  is gone, the operator now talks to the bot with the credentials from the config it last rendered. So such a bot
-  is polled again: `BotReachable` and `freqtrade_bot_up` say what the bot does, where they reported it as down.
-  Starting still waits for a reconcile that succeeds.
+  is gone, the operator now talks to a `Stopped` bot with the credentials from the config it last rendered. So `BotReachable`
+  and `freqtrade_bot_up` say what that bot does, where they reported it as down. A bot that should be `Running` is still
+  reported as down then. Starting still waits for a reconcile that succeeds.
 - `StateReconciled` tells the truth about a bot that should be `Running`. When a poll finds it stopped, the condition is
   `False` with the new reason `BotNotRunning`, and `BotUnreachable` when a poll can't reach it. It used to stay `True` in both
   cases until something else about the bot changed. A new bot also kept `BotUnreachable` after a poll had reached it. With

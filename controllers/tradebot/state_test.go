@@ -479,7 +479,14 @@ var _ = Describe("a poll result", func() {
 			return n
 		}
 	}
-	setReady := func(ctx context.Context, key types.NamespacedName, ready int32, phase string) {
+	phase := func(ctx context.Context, key types.NamespacedName) func(Gomega) string {
+		return func(g Gomega) string {
+			var tradeBot freqtradev1beta1.TradeBot
+			g.Expect(k8sClient.Get(ctx, key, &tradeBot)).To(Succeed())
+			return tradeBot.Status.Phase
+		}
+	}
+	setReady := func(ctx context.Context, key types.NamespacedName, ready int32, wantPhase string) {
 		GinkgoHelper()
 		Eventually(func(g Gomega) {
 			var sts appsv1.StatefulSet
@@ -487,11 +494,7 @@ var _ = Describe("a poll result", func() {
 			sts.Status.ReadyReplicas = ready
 			g.Expect(k8sClient.Status().Update(ctx, &sts)).To(Succeed())
 		}).Should(Succeed())
-		Eventually(func(g Gomega) string {
-			var tradeBot freqtradev1beta1.TradeBot
-			g.Expect(k8sClient.Get(ctx, key, &tradeBot)).To(Succeed())
-			return tradeBot.Status.Phase
-		}).WithPolling(eventuallyPoll).Should(Equal(phase))
+		Eventually(phase(ctx, key)).WithPolling(eventuallyPoll).Should(Equal(wantPhase))
 	}
 	setState := func(ctx context.Context, key types.NamespacedName, state string) {
 		GinkgoHelper()
@@ -606,11 +609,30 @@ var _ = Describe("a poll result", func() {
 		key := createRunningBot(ctx, "polled-running-no-strategy")
 		poll(ctx, key, "stopped")
 		Expect(k8sClient.Delete(ctx, newTestStrategy(key.Name))).To(Succeed())
-		Eventually(func(g Gomega) string {
-			var tradeBot freqtradev1beta1.TradeBot
-			g.Expect(k8sClient.Get(ctx, key, &tradeBot)).To(Succeed())
-			return tradeBot.Status.Phase
-		}).WithPolling(eventuallyPoll).Should(Equal("Error"))
+		Eventually(phase(ctx, key)).WithPolling(eventuallyPoll).Should(Equal("Error"))
+		Consistently(calls(ctx, key, "start")).WithTimeout(quiet).WithPolling(eventuallyPoll).Should(BeZero())
+	})
+
+	// Unless a bot has to be kept stopped, nobody looks at it without its
+	// TradeBotConfig. If a poll did and found it stopped, the reconcile that comes
+	// with the new TradeBotConfig would start it.
+	It("doesn't start a bot that somebody stopped while its TradeBotConfig was missing", func(ctx SpecContext) {
+		key := createRunningBot(ctx, "polled-config-back")
+		poll(ctx, key, "running")
+		Expect(k8sClient.Delete(ctx, newTestTradeBotConfig(key.Name))).To(Succeed())
+		Eventually(phase(ctx, key)).WithPolling(eventuallyPoll).Should(Equal("Error"))
+
+		var tradeBot freqtradev1alpha1.TradeBot
+		Expect(k8sClient.Get(ctx, key, &tradeBot)).To(Succeed())
+		found := "stopped"
+		if _, _, _, err := resolveCredentials(ctx, testReconciler.Client, &tradeBot); err != nil {
+			found = "" // The poller can't log in.
+		}
+		poll(ctx, key, found)
+		Expect(stateReconciled(ctx, key)(Default)).To(Equal(freqtradev1alpha1.ReasonBotUnreachable))
+
+		Expect(k8sClient.Create(ctx, newTestTradeBotConfig(key.Name))).To(Succeed())
+		Eventually(phase(ctx, key)).WithPolling(eventuallyPoll).Should(Equal("Running"))
 		Consistently(calls(ctx, key, "start")).WithTimeout(quiet).WithPolling(eventuallyPoll).Should(BeZero())
 	})
 

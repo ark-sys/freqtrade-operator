@@ -564,16 +564,25 @@ func formatFloat(f float64) string {
 
 // resolveCredentials returns the Basic Auth credentials of tradeBot's REST API
 // and its exchange name, a metric label the poller has no other cheap source
-// for. If the TradeBotConfig or the Secret it names is gone, they come from the
-// config.json that was rendered before that: the bot still runs with it. A
-// package-level function, not a *BotPoller method (P4-4): shared verbatim by
-// the poller and the TradeBot reconciler's state reconciliation, which talks
-// to a bot exactly the same way but isn't a BotPoller.
+// for. A package-level function, not a *BotPoller method (P4-4): shared
+// verbatim by the poller and the TradeBot reconciler's state reconciliation,
+// which talks to a bot exactly the same way but isn't a BotPoller.
+//
+// If the TradeBotConfig or the Secret it names is gone, they come from the
+// config.json that was rendered before that, which the bot still runs with. But
+// only if spec.state is Stopped, to keep it stopped. One that should be Running
+// stays out of reach: a poll could find that somebody stopped it, and the
+// reconcile that comes with the new TradeBotConfig would start it again.
 func resolveCredentials(
 	ctx context.Context, c client.Client, tradeBot *freqtradev1alpha1.TradeBot,
 ) (username, password, exchange string, err error) {
 	username, password, exchange, err = configuredCredentials(ctx, c, tradeBot)
 	if !apierrors.IsNotFound(err) {
+		return username, password, exchange, err
+	}
+	var tradeBotBeta freqtradev1beta1.TradeBot
+	if getErr := c.Get(ctx, client.ObjectKeyFromObject(tradeBot), &tradeBotBeta); getErr != nil ||
+		tradeBotBeta.Spec.State != freqtradev1beta1.TradeBotStateStopped {
 		return username, password, exchange, err
 	}
 	if u, p, e, ok := renderedCredentials(ctx, c, tradeBot); ok {
