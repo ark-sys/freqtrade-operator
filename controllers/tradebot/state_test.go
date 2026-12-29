@@ -279,6 +279,62 @@ func TestReconcileState_StopSentSincePoll(t *testing.T) {
 	}
 }
 
+// TestFailReconcile_EnforcesStop: a call shows up as StateChangeFailed here
+// too, see TestReconcileState_StopSentSincePoll.
+func TestFailReconcile_EnforcesStop(t *testing.T) {
+	const stopped, running = freqtradev1beta1.TradeBotStateStopped, freqtradev1beta1.TradeBotStateRunning
+	polledAt := metav1.NewTime(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC))
+
+	for _, tt := range []struct {
+		name       string
+		desired    string
+		observed   string
+		deleted    bool
+		generation int64
+		wantCall   bool
+	}{
+		{name: "should be stopped", desired: stopped, observed: stateRunning, generation: 2, wantCall: true},
+		{name: "being deleted", desired: stopped, observed: stateRunning, generation: 2, deleted: true},
+		{name: "spec.state from an outdated cache", desired: stopped, observed: stateRunning, generation: 1},
+		{name: "should run, stopped by hand", desired: running, observed: stateStopped, generation: 2},
+		{name: "stored before spec.state existed", observed: stateStopped, generation: 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			scheme := newWorkloadStatusScheme(t)
+			tradeBot := newStateTestTradeBot("my-bot")
+			tradeBot.Generation = 2
+			beta := betaMirrorOf(tradeBot)
+			beta.Generation = tt.generation
+			beta.Spec.State = tt.desired
+			beta.Status.Bot = polledBot(tt.observed, polledAt)
+			beta.Status.Conditions = []metav1.Condition{{
+				Type: freqtradev1alpha1.ConditionBotReachable, Status: metav1.ConditionTrue,
+				Reason: freqtradev1alpha1.ReasonAsExpected, LastTransitionTime: polledAt,
+			}}
+			if tt.deleted {
+				beta.DeletionTimestamp, beta.Finalizers = &polledAt, []string{BotFinalizer}
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(beta).WithStatusSubresource(beta).Build()
+			r := &Reconciler{Client: c}
+
+			failure := errors.New("no such Strategy")
+			_, err := r.failReconcile(context.Background(), tradeBot, freqtradev1alpha1.ConditionConfigResolved,
+				freqtradev1alpha1.ReasonReferenceNotFound, failure.Error(), failure)
+			if !errors.Is(err, failure) {
+				t.Errorf("expected the failure to be returned, got %v", err)
+			}
+			ready := findStatusCondition(tradeBot.Status.Conditions, freqtradev1alpha1.ConditionReady)
+			if ready == nil || ready.Reason != freqtradev1alpha1.ReasonReferenceNotFound {
+				t.Errorf("expected Ready to report the failure, got %+v", ready)
+			}
+			cond := findStatusCondition(tradeBot.Status.Conditions, freqtradev1alpha1.ConditionStateReconciled)
+			if called := cond != nil; called != tt.wantCall {
+				t.Errorf("expected a call: %v, got StateReconciled %+v", tt.wantCall, cond)
+			}
+		})
+	}
+}
+
 func TestStoppedBotPolled(t *testing.T) {
 	const stopped, running = freqtradev1beta1.TradeBotStateStopped, freqtradev1beta1.TradeBotStateRunning
 	first := metav1.NewTime(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC))
@@ -463,6 +519,64 @@ var _ = Describe("a poll result", func() {
 		Eventually(calls(ctx, key, "stop")).WithPolling(eventuallyPoll).Should(Equal(1))
 		setState(ctx, key, freqtradev1beta1.TradeBotStateRunning)
 		Eventually(calls(ctx, key, "start")).WithPolling(eventuallyPoll).Should(BeNumerically(">=", 1))
+	})
+
+	// Whatever is missing, the bot runs on with the config it was started with.
+	DescribeTable("gets a stopped bot stopped that can't be reconciled",
+		func(ctx SpecContext, name, reason string, missing client.Object) {
+			key := createStoppedBot(ctx, name)
+			if secret, ok := missing.(*corev1.Secret); ok {
+				secret.StringData = map[string]string{"user": "me", "password": "secret"}
+				Expect(k8sClient.Create(ctx, secret)).To(Succeed())
+				Expect(k8sClient.Patch(ctx, newTestTradeBotConfig(name), client.RawPatch(types.MergePatchType,
+					[]byte(`{"spec":{"apiServer":{"secretRef":"`+secret.Name+`"}}}`)))).To(Succeed())
+				Eventually(func(g Gomega) {
+					var config corev1.Secret
+					g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-config", Namespace: key.Namespace}, &config)).
+						To(Succeed())
+					g.Expect(string(config.Data["config.json"])).To(ContainSubstring(`"username": "me"`))
+				}).WithPolling(eventuallyPoll).Should(Succeed())
+			}
+			Expect(k8sClient.Delete(ctx, missing)).To(Succeed())
+
+			failed := func(g Gomega) string {
+				var tradeBot freqtradev1beta1.TradeBot
+				g.Expect(k8sClient.Get(ctx, key, &tradeBot)).To(Succeed())
+				cond := findStatusCondition(tradeBot.Status.Conditions, freqtradev1alpha1.ConditionReady)
+				g.Expect(cond).NotTo(BeNil())
+				return cond.Reason
+			}
+			poll(ctx, key, "running")
+			Eventually(calls(ctx, key, "stop")).WithPolling(eventuallyPoll).Should(Equal(1))
+			Expect(failed(Default)).To(Equal(reason))
+			// Failed reconciles are retried all the time.
+			Consistently(calls(ctx, key, "stop")).WithTimeout(quiet).WithPolling(eventuallyPoll).Should(Equal(1))
+
+			poll(ctx, key, "running")
+			Eventually(calls(ctx, key, "stop")).WithPolling(eventuallyPoll).Should(Equal(2))
+			poll(ctx, key, "stopped")
+			Eventually(stateReconciled(ctx, key)).WithPolling(eventuallyPoll).Should(Equal(freqtradev1alpha1.ReasonAsExpected))
+			Expect(failed(Default)).To(Equal(reason))
+		},
+		Entry("because its Strategy is missing", "polled-no-strategy", freqtradev1alpha1.ReasonReferenceNotFound,
+			newTestStrategy("polled-no-strategy")),
+		Entry("because its TradeBotConfig is missing", "polled-no-config", freqtradev1alpha1.ReasonReferenceNotFound,
+			newTestTradeBotConfig("polled-no-config")),
+		Entry("because the Secret with its API credentials is missing", "polled-no-secret",
+			freqtradev1alpha1.ReasonSecretMissing,
+			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "polled-no-secret-api", Namespace: testNamespace}}),
+	)
+
+	It("doesn't start a bot because it can't be reconciled", func(ctx SpecContext) {
+		key := createRunningBot(ctx, "polled-running-no-strategy")
+		poll(ctx, key, "stopped")
+		Expect(k8sClient.Delete(ctx, newTestStrategy(key.Name))).To(Succeed())
+		Eventually(func(g Gomega) string {
+			var tradeBot freqtradev1beta1.TradeBot
+			g.Expect(k8sClient.Get(ctx, key, &tradeBot)).To(Succeed())
+			return tradeBot.Status.Phase
+		}).WithPolling(eventuallyPoll).Should(Equal("Error"))
+		Consistently(calls(ctx, key, "start")).WithTimeout(quiet).WithPolling(eventuallyPoll).Should(BeZero())
 	})
 
 	It("doesn't start a bot that somebody stopped by hand", func(ctx SpecContext) {

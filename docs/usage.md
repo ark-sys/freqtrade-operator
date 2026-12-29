@@ -135,9 +135,11 @@ whole point of.
 the operator stops it again, once per poll until it stays stopped. Only a poll tells it, so a bot that comes up trading
 (`initial_state: running`) trades until the next one. That takes about `spec.introspection.interval` (60s by default),
 or up to ten times that if polls failed while the bot was down. A bot you create as `Stopped` is no different. Without
-polls (`spec.introspection.enabled: false`) the operator doesn't notice that a bot runs again. It also can't stop a bot
-while it can't reconcile it, because a `Strategy` or `TradeBotConfig` is missing or the config is invalid. `Ready` is
-`False` then, and `StateReconciled` can be out of date.
+polls (`spec.introspection.enabled: false`) the operator doesn't notice that a bot runs again. The operator also stops a
+bot it can't reconcile, because a `Strategy` or `TradeBotConfig` is missing or the config is invalid. Such a bot runs on
+with the config it was started with, and `Ready` says what is wrong. Only starting has to wait: a bot that you set back
+to `Running` meanwhile starts once the operator can reconcile it again. As long as the `Strategy` or `TradeBotConfig` is
+missing, the webhook refuses every change to the bot, `state` included, so stop one that isn't `Stopped` yet by hand.
 
 **`Running`**, the default, doesn't bring a bot back at once. One that you stop by hand, in FreqUI or Telegram, stays
 stopped at first, and `StateReconciled` can still say `True`. But the operator starts it again whenever it next has a

@@ -523,6 +523,60 @@ func TestResolveCredentials_SecretRefOverridesPlaintext(t *testing.T) {
 	}
 }
 
+// A running bot doesn't notice that its TradeBotConfig, or the Secret that
+// names, is gone. The operator has to reach it all the same, to stop it.
+func TestResolveCredentials_FallsBackToTheRenderedConfig(t *testing.T) {
+	tradeBot := &freqtradev1alpha1.TradeBot{
+		ObjectMeta: metav1.ObjectMeta{Name: "my-bot", Namespace: "trading"},
+		Spec:       freqtradev1alpha1.TradeBotSpec{Config: "my-config"},
+	}
+	tradeBotConfig := &freqtradev1alpha1.TradeBotConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "my-config", Namespace: "trading"},
+		Spec:       freqtradev1alpha1.TradeBotConfigSpec{Exchange: &freqtradev1alpha1.ExchangeSpec{Name: "kraken"}},
+	}
+	withSecretRef := tradeBotConfig.DeepCopy()
+	withSecretRef.Spec.APIServer = &freqtradev1alpha1.APIServerConfig{SecretRef: "api-creds"}
+	const rendered = `{"api_server":{"username":"me","password":"pass"},"exchange":{"name":"binance"}}`
+
+	for _, tt := range []struct {
+		name     string
+		config   *freqtradev1alpha1.TradeBotConfig
+		rendered string
+		wantErr  bool
+	}{
+		{name: "TradeBotConfig missing", rendered: rendered},
+		{name: "its Secret missing", config: withSecretRef, rendered: rendered},
+		{name: "never rendered", wantErr: true},
+		{name: "rendered without an api_server", rendered: `{"exchange":{"name":"binance"}}`, wantErr: true},
+		{name: "not JSON", rendered: `{`, wantErr: true},
+		// The user took it out, which is no reason to look elsewhere.
+		{name: "TradeBotConfig without apiServer", config: tradeBotConfig, rendered: rendered, wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			builder := fake.NewClientBuilder().WithScheme(newPollerTestScheme(t))
+			if tt.config != nil {
+				builder = builder.WithObjects(tt.config)
+			}
+			if tt.rendered != "" {
+				builder = builder.WithObjects(&corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: "my-bot-config", Namespace: "trading"},
+					Data:       map[string][]byte{"config.json": []byte(tt.rendered)},
+				})
+			}
+			username, password, exchange, err := resolveCredentials(context.Background(), builder.Build(), tradeBot)
+			if tt.wantErr {
+				if err == nil {
+					t.Errorf("expected an error, got user=%q pass=%q", username, password)
+				}
+				return
+			}
+			if err != nil || username != "me" || password != "pass" || exchange != "binance" {
+				t.Errorf("got user=%q pass=%q exchange=%q err=%v", username, password, exchange, err)
+			}
+		})
+	}
+}
+
 func TestScheduleDue_SkipsIneligibleAndCleansUpDeleted(t *testing.T) {
 	scheme := newPollerTestScheme(t)
 	tradeMode := &freqtradev1alpha1.TradeBot{ObjectMeta: metav1.ObjectMeta{Name: "trade-bot", Namespace: "trading"}}

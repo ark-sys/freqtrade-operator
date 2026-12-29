@@ -2,6 +2,7 @@ package tradebot
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/prometheus/client_golang/prometheus"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -517,16 +519,56 @@ func formatFloat(f float64) string {
 	return strconv.FormatFloat(f, 'f', -1, 64)
 }
 
-// resolveCredentials reads back the same Basic Auth credentials
-// configbuilder already renders into this bot's config.json, applying the
-// identical secretRef-overrides-plaintext precedence (P3-1) so a bot
-// configured either way is still reachable. Also returns the exchange name
-// (from the same TradeBotConfig fetch), a metric label the poller has no
-// other cheap source for. A package-level function, not a *BotPoller
-// method (P4-4): shared verbatim by the poller and the TradeBot
-// reconciler's state reconciliation, which talks to a bot exactly the
-// same way but isn't a BotPoller.
+// resolveCredentials returns the Basic Auth credentials of tradeBot's REST API
+// and its exchange name, a metric label the poller has no other cheap source
+// for. If the TradeBotConfig or the Secret it names is gone, they come from the
+// config.json that was rendered before that: the bot still runs with it. A
+// package-level function, not a *BotPoller method (P4-4): shared verbatim by
+// the poller and the TradeBot reconciler's state reconciliation, which talks
+// to a bot exactly the same way but isn't a BotPoller.
 func resolveCredentials(
+	ctx context.Context, c client.Client, tradeBot *freqtradev1alpha1.TradeBot,
+) (username, password, exchange string, err error) {
+	username, password, exchange, err = configuredCredentials(ctx, c, tradeBot)
+	if !apierrors.IsNotFound(err) {
+		return username, password, exchange, err
+	}
+	if u, p, e, ok := renderedCredentials(ctx, c, tradeBot); ok {
+		return u, p, e, nil
+	}
+	return username, password, exchange, err
+}
+
+// renderedCredentials reads them from the bot's config.json. ok is false if
+// there is none, or none with an api_server.
+func renderedCredentials(
+	ctx context.Context, c client.Client, tradeBot *freqtradev1alpha1.TradeBot,
+) (username, password, exchange string, ok bool) {
+	secretData, err := configbuilder.GetSecretData(
+		ctx, c, tradeBot.Namespace, resources.BuildSecret(*tradeBot, nil).Name,
+	)
+	if err != nil {
+		return "", "", "", false
+	}
+	var config struct {
+		APIServer *struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+		} `json:"api_server"`
+		Exchange struct {
+			Name string `json:"name"`
+		} `json:"exchange"`
+	}
+	if err := json.Unmarshal(secretData["config.json"], &config); err != nil || config.APIServer == nil {
+		return "", "", "", false
+	}
+	return config.APIServer.Username, config.APIServer.Password, config.Exchange.Name, true
+}
+
+// configuredCredentials reads them from the TradeBotConfig, applying the
+// secretRef-overrides-plaintext precedence (P3-1) configbuilder renders them
+// with, so a bot configured either way is still reachable.
+func configuredCredentials(
 	ctx context.Context, c client.Client, tradeBot *freqtradev1alpha1.TradeBot,
 ) (username, password, exchange string, err error) {
 	var tradeBotConfig freqtradev1alpha1.TradeBotConfig

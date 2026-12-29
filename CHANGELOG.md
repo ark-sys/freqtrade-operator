@@ -21,6 +21,15 @@ tag as a starting point for the next section - a draft aid, not a substitute for
 
 ## [Unreleased]
 
+### Fixed
+- A bot with `spec.state: Stopped` is also stopped while the operator can't reconcile it, because its `Strategy` or
+  `TradeBotConfig` is missing or the config is invalid. It traded on, and `StateReconciled` could still say `True`. As
+  before, the first poll that finds it running gets it stopped, and again once per poll until it stays stopped. `Ready`,
+  the events and the retries report the problem as they did. If the `TradeBotConfig` or the Secret with the API credentials
+  is gone, the operator now talks to the bot with the credentials from the config it last rendered. So such a bot
+  is polled again: `BotReachable` and `freqtrade_bot_up` say what the bot does, where they reported it as down.
+  Starting still waits for a reconcile that succeeds.
+
 ## [0.1.3] - 2026-12-28
 
 **Before upgrading, look for `TradeBotConfig`s with `use_order_book: false` on Binance futures.** Their bots

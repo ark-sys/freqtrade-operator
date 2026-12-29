@@ -508,6 +508,9 @@ func (r *Reconciler) reconcileStateAndComputeRequeue(
 func (r *Reconciler) reconcileState(
 	ctx context.Context, tradeBot *freqtradev1alpha1.TradeBot, tradeBotBeta *freqtradev1beta1.TradeBot,
 ) (time.Duration, error) {
+	if tradeBotBeta.DeletionTimestamp != nil {
+		return 0, nil
+	}
 	desired := tradeBotBeta.Spec.State
 	if desired == "" {
 		// +kubebuilder:default=Running: a plain Get doesn't backfill CRD
@@ -760,5 +763,33 @@ func (r *Reconciler) failReconcile(
 		r.Recorder.Event(tradeBot, corev1.EventTypeWarning, reason, message)
 	}
 	shared.ReconcileErrorsTotal.WithLabelValues("tradebot", reason).Inc()
+	r.enforceStop(ctx, tradeBot)
 	return ctrl.Result{RequeueAfter: failReconcileRequeueAfter}, err
+}
+
+// enforceStop reconciles spec.state after a failed reconcile, if it is Stopped:
+// the bot runs on with the config it was started with, whatever is wrong with
+// the current one. An error is only logged, the reconcile already failed for
+// another reason.
+//
+// A bot that should be Running has to wait for a reconcile that succeeds. This
+// one is retried all the time, and each retry would start a bot that somebody
+// stopped by hand.
+func (r *Reconciler) enforceStop(ctx context.Context, tradeBot *freqtradev1alpha1.TradeBot) {
+	logger := log.FromContext(ctx)
+	var tradeBotBeta freqtradev1beta1.TradeBot
+	if err := r.Get(ctx, client.ObjectKeyFromObject(tradeBot), &tradeBotBeta); err != nil {
+		logger.Error(err, "Failed to get TradeBot as v1beta1 to check spec.state")
+		return
+	}
+	// An older generation than the one that failed may still say Stopped when
+	// the bot is meant to run again. The retry gets to see the current one.
+	if tradeBotBeta.Generation < tradeBot.Generation ||
+		tradeBotBeta.Spec.State != freqtradev1beta1.TradeBotStateStopped {
+		return
+	}
+	// The next poll result brings the bot back here, so no requeue is needed.
+	if _, err := r.reconcileState(ctx, tradeBot, &tradeBotBeta); err != nil {
+		logger.Error(err, "Failed to reconcile bot state")
+	}
 }
