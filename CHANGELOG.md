@@ -21,6 +21,8 @@ tag as a starting point for the next section - a draft aid, not a substitute for
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-29
+
 ### Fixed
 - `ConfigDrift` clears once the bot's pod runs the new config. Under `spec.updateStrategy: Manual` it stayed `True` after
   `kubectl rollout restart`, and so did `freqtrade_operator_config_drift`, which looked as if the bot needed another
@@ -317,7 +319,8 @@ First tagged release.
   left in place as unreachable code.
 - Debug-oriented banner logging, full spec dumps, and stray `fmt.Println` calls from the reconcilers.
 
-[Unreleased]: https://github.com/ark-sys/freqtrade-operator/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/ark-sys/freqtrade-operator/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/ark-sys/freqtrade-operator/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/ark-sys/freqtrade-operator/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/ark-sys/freqtrade-operator/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/ark-sys/freqtrade-operator/compare/v0.1.0...v0.1.1
