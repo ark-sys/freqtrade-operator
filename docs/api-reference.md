@@ -143,7 +143,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `state` _string_ | State is freqtrade's own run state, from a successful poll's<br />show_config response: running or stopped. Stopped is a normal,<br />deliberate operational state (BotReachable stays True for it - see<br />pollWithClient) - not a failure, and not the same thing as<br />unreachable. unknown means the operator has never completed a poll<br />that reached show_config at all; check BotReachable for why. |  | Enum: [running stopped unknown] <br /> |
+| `state` _string_ | State is freqtrade's own run state, from a successful poll's<br />show_config response: running, paused (it opens no new trades, but<br />still looks after the open ones) or stopped. Paused and stopped are<br />normal, deliberate operational states (BotReachable stays True for<br />them - see pollWithClient) - not a failure, and not the same thing as<br />unreachable. unknown means freqtrade reported something else, which<br />LastPollError then quotes. |  | Enum: [running paused stopped unknown] <br /> |
 | `version` _string_ |  |  |  |
 | `dryRun` _boolean_ |  |  |  |
 | `openTrades` _integer_ |  |  |  |
@@ -1677,7 +1677,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `state` _string_ |  |  | Enum: [running stopped unknown] <br /> |
+| `state` _string_ |  |  | Enum: [running paused stopped unknown] <br /> |
 | `version` _string_ |  |  |  |
 | `dryRun` _boolean_ |  |  |  |
 | `openTrades` _integer_ |  |  |  |

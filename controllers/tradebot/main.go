@@ -228,14 +228,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 				return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 			}
 			// Fetched and updated as v1beta1, not tradeBot's own v1alpha1
-			// copy (P4-4): v1alpha1 has no Spec.State field at all, so a
-			// v1alpha1 Update round-trips the whole object through a
-			// conversion that silently resets any v1beta1-only field back
-			// to its CRD default - verified directly, this reset a Stopped
-			// bot back to Running. Every write this reconciler makes to a
-			// TradeBot's own spec/metadata goes through v1beta1 for
-			// exactly this reason; reads of fields v1alpha1 still carries
-			// (Config, Strategy, App, ...) keep using tradeBot above.
+			// copy (P4-4): v1alpha1 has no Spec.State field, and the webhook
+			// refuses v1alpha1 writes to a Stopped bot. Every write this
+			// reconciler makes to a TradeBot's own spec/metadata goes through
+			// v1beta1 for exactly this reason; reads of fields v1alpha1 still
+			// carries (Config, Strategy, App, ...) keep using tradeBot above.
 			var latestTradeBotBeta freqtradev1beta1.TradeBot
 			latestKey := client.ObjectKey{Namespace: tradeBot.Namespace, Name: tradeBot.Name}
 			if getErr := r.Get(ctx, latestKey, &latestTradeBotBeta); getErr != nil {
@@ -509,28 +506,21 @@ func (r *Reconciler) reconcileStateAndComputeRequeue(
 func (r *Reconciler) reconcileState(
 	ctx context.Context, tradeBot *freqtradev1alpha1.TradeBot, tradeBotBeta *freqtradev1beta1.TradeBot,
 ) (time.Duration, error) {
-	desired := tradeBotBeta.Spec.State
-	if desired == "" {
-		// +kubebuilder:default=Running: a plain Get doesn't backfill CRD
-		// defaults onto an in-memory struct for an object stored before
-		// this field existed, so an explicit fallback is still needed here.
-		desired = freqtradev1beta1.TradeBotStateRunning
+	if tradeBotBeta.DeletionTimestamp != nil {
+		return 0, nil
 	}
+	desired := desiredState(tradeBotBeta)
 
 	if !meta.IsStatusConditionTrue(tradeBot.Status.Conditions, freqtradev1alpha1.ConditionBotReachable) {
 		// Never retry-storm an unreachable bot (P4-4): rely entirely on
 		// the poller's own backoff to eventually flip BotReachable, rather
 		// than probing the bot a second way on top of it.
 		return 0, patchTradeBotStatus(ctx, r.Client, tradeBot, func() {
-			meta.SetStatusCondition(&tradeBot.Status.Conditions, metav1.Condition{
-				Type: freqtradev1alpha1.ConditionStateReconciled, Status: metav1.ConditionFalse,
-				Reason:  freqtradev1alpha1.ReasonBotUnreachable,
-				Message: "Bot is unreachable; desired state cannot be verified or enforced",
-			})
+			meta.SetStatusCondition(&tradeBot.Status.Conditions, stateUnverifiedCondition())
 		})
 	}
 
-	observed := "unknown"
+	observed := stateUnknown
 	if tradeBot.Status.Bot != nil {
 		observed = tradeBot.Status.Bot.State
 	}
@@ -540,16 +530,20 @@ func (r *Reconciler) reconcileState(
 			// meanwhile. The next result starts a reconcile of its own.
 			return 0, nil
 		}
-		// Back to Running before the next poll: "running" is no longer true.
-		observed = ""
+		// Back to Running before the next poll: whatever that one saw, the
+		// operator has stopped the bot since.
+		observed = stateStopped
 	}
-	if (desired == freqtradev1beta1.TradeBotStateRunning && observed == "running") ||
-		(desired == freqtradev1beta1.TradeBotStateStopped && observed == "stopped") {
+	// Only a stopped bot is started: a paused one was paused by somebody. And
+	// everything but a stopped bot is stopped, whatever its state is called.
+	if desired == freqtradev1beta1.TradeBotStateRunning && observed != stateStopped {
 		return 0, patchTradeBotStatus(ctx, r.Client, tradeBot, func() {
-			meta.SetStatusCondition(&tradeBot.Status.Conditions, metav1.Condition{
-				Type: freqtradev1alpha1.ConditionStateReconciled, Status: metav1.ConditionTrue,
-				Reason: freqtradev1alpha1.ReasonAsExpected,
-			})
+			meta.SetStatusCondition(&tradeBot.Status.Conditions, runningCondition(observed))
+		})
+	}
+	if desired == freqtradev1beta1.TradeBotStateStopped && observed == stateStopped {
+		return 0, patchTradeBotStatus(ctx, r.Client, tradeBot, func() {
+			meta.SetStatusCondition(&tradeBot.Status.Conditions, stateReconciledCondition())
 		})
 	}
 
@@ -565,6 +559,54 @@ func (r *Reconciler) reconcileState(
 	}
 
 	return r.reconcileStateChange(ctx, tradeBot, botclient.New(botBaseURL(tradeBot), username, password), desired)
+}
+
+// stateReconciledCondition is StateReconciled for a bot that is what spec.state says.
+func stateReconciledCondition() metav1.Condition {
+	return metav1.Condition{
+		Type: freqtradev1alpha1.ConditionStateReconciled, Status: metav1.ConditionTrue,
+		Reason: freqtradev1alpha1.ReasonAsExpected,
+	}
+}
+
+// stateUnverifiedCondition is StateReconciled for a bot that can't be reached.
+func stateUnverifiedCondition() metav1.Condition {
+	return metav1.Condition{
+		Type: freqtradev1alpha1.ConditionStateReconciled, Status: metav1.ConditionFalse,
+		Reason:  freqtradev1alpha1.ReasonBotUnreachable,
+		Message: "Bot is unreachable; desired state cannot be verified or enforced",
+	}
+}
+
+// runningCondition is StateReconciled for a bot that should be Running and was
+// seen in state observed, as long as nobody tells it to start.
+//
+// A poll result must not get such a bot started. It can't tell one that came
+// back stopped after a restart from one that somebody stopped by hand:
+// freqtrade doesn't record a stop, and a restart right after one looks like any
+// other. It also stops itself after an error. A wrong start trades with money,
+// so all this does is not to claim that the bot runs.
+func runningCondition(observed string) metav1.Condition {
+	if observed == stateRunning {
+		return stateReconciledCondition()
+	}
+	cond := metav1.Condition{
+		Type: freqtradev1alpha1.ConditionStateReconciled, Status: metav1.ConditionFalse,
+		Reason: freqtradev1alpha1.ReasonBotNotRunning,
+	}
+	switch observed {
+	case stateStopped:
+		cond.Message = "The bot is stopped: by hand, by freqtrade after an error, or because it came back that way " +
+			"after a restart. The operator can't tell which, so a poll doesn't get it started. " +
+			"Start it in FreqUI or Telegram"
+	case statePaused:
+		cond.Message = "The bot is paused: it opens no new trades, but still looks after the open ones. " +
+			"The operator leaves it that way. Start it in FreqUI or Telegram"
+	default:
+		cond.Message = "The operator doesn't know the state freqtrade reports, see status.bot.lastPollError. " +
+			"It leaves the bot alone"
+	}
+	return cond
 }
 
 // stopSentSincePoll reports whether tradeBot was sent a stop call after the
@@ -761,5 +803,33 @@ func (r *Reconciler) failReconcile(
 		r.Recorder.Event(tradeBot, corev1.EventTypeWarning, reason, message)
 	}
 	shared.ReconcileErrorsTotal.WithLabelValues("tradebot", reason).Inc()
+	r.enforceStop(ctx, tradeBot)
 	return ctrl.Result{RequeueAfter: failReconcileRequeueAfter}, err
+}
+
+// enforceStop reconciles spec.state after a failed reconcile, if it is Stopped:
+// the bot runs on with the config it was started with, whatever is wrong with
+// the current one. An error is only logged, the reconcile already failed for
+// another reason.
+//
+// A bot that should be Running has to wait for a reconcile that succeeds. This
+// one is retried all the time, and each retry would start a bot that somebody
+// stopped by hand.
+func (r *Reconciler) enforceStop(ctx context.Context, tradeBot *freqtradev1alpha1.TradeBot) {
+	logger := log.FromContext(ctx)
+	var tradeBotBeta freqtradev1beta1.TradeBot
+	if err := r.Get(ctx, client.ObjectKeyFromObject(tradeBot), &tradeBotBeta); err != nil {
+		logger.Error(err, "Failed to get TradeBot as v1beta1 to check spec.state")
+		return
+	}
+	// An older generation than the one that failed may still say Stopped when
+	// the bot is meant to run again. The retry gets to see the current one.
+	if tradeBotBeta.Generation < tradeBot.Generation ||
+		tradeBotBeta.Spec.State != freqtradev1beta1.TradeBotStateStopped {
+		return
+	}
+	// The next poll result brings the bot back here, so no requeue is needed.
+	if _, err := r.reconcileState(ctx, tradeBot, &tradeBotBeta); err != nil {
+		logger.Error(err, "Failed to reconcile bot state")
+	}
 }

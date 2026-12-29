@@ -144,6 +144,11 @@ const (
 	// failed (e.g. it went unreachable in the moments since).
 	ReasonStateChangeFailed = "StateChangeFailed"
 
+	// ReasonBotNotRunning is the StateReconciled=False reason for a bot that
+	// should be Running and isn't, and that the operator leaves alone: somebody
+	// may have stopped it on purpose. The message says what it found.
+	ReasonBotNotRunning = "BotNotRunning"
+
 	// ReasonGatewayAPINotInstalled is an ExposureReady=False reason
 	// (G2-2/G3-1): spec.exposure is Gateway but this cluster doesn't serve
 	// gateway.networking.k8s.io/v1 HTTPRoute, so no HTTPRoutes were

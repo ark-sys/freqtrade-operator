@@ -16,17 +16,11 @@ import (
 // reconcile's own status patch alike - goes through v1beta1 instead of
 // tradeBot's own v1alpha1 type (P4-4).
 //
-// Why: v1alpha1 has no Spec.State field at all, and this is not just a
-// theoretical gap - verified directly against envtest: a v1alpha1-typed
-// Status().Update() round-trips the *whole* object through the same
-// conversion a full Update() does, to reach the storage version, and
-// silently resets Spec.State to its CRD default on every single status
-// write, not just a spec write. Since a status patch happens on every
-// reconcile (and every poll), leaving any of these nine call sites on
-// v1alpha1 would mean a Stopped bot gets silently reset back to Running
-// on the very next unrelated status update - regardless of the
-// finalizer-add/remove fix in main.go's Reconcile, which only closed the
-// spec-write half of this.
+// Why: v1alpha1 has no Spec.State field at all, and a status write
+// round-trips the *whole* object through the version of the request.
+// v1alpha1.StateAnnotation carries the state through that by now, but not
+// having to rely on it is better still: a status patch happens on every
+// reconcile and every poll.
 //
 // mutate is untouched by this: it still reads/writes tradeBot.Status
 // exactly as every caller already does. Only the type actually
@@ -38,12 +32,30 @@ import (
 func patchTradeBotStatus(
 	ctx context.Context, c client.Client, tradeBot *freqtradev1alpha1.TradeBot, mutate func(),
 ) error {
+	return patchTradeBotStatusForState(ctx, c, tradeBot, func(string) { mutate() })
+}
+
+// patchTradeBotStatusForState is patchTradeBotStatus for a status that depends
+// on spec.state: mutate gets the one of the copy that is written, so a change
+// in between is a conflict and mutate runs again.
+func patchTradeBotStatusForState(
+	ctx context.Context, c client.Client, tradeBot *freqtradev1alpha1.TradeBot, mutate func(desired string),
+) error {
 	beta := &freqtradev1beta1.TradeBot{ObjectMeta: metav1.ObjectMeta{Name: tradeBot.Name, Namespace: tradeBot.Namespace}}
 	return shared.PatchStatus(ctx, c, beta, func() {
 		copyTradeBotStatusFromBeta(tradeBot, beta)
-		mutate()
+		mutate(desiredState(beta))
 		copyTradeBotStatusToBeta(beta, tradeBot)
 	})
+}
+
+// desiredState returns spec.state. A plain Get doesn't backfill the CRD default
+// for an object stored before the field existed, so this does.
+func desiredState(tradeBot *freqtradev1beta1.TradeBot) string {
+	if tradeBot.Spec.State == "" {
+		return freqtradev1beta1.TradeBotStateRunning
+	}
+	return tradeBot.Spec.State
 }
 
 // copyTradeBotStatusFromBeta and copyTradeBotStatusToBeta copy

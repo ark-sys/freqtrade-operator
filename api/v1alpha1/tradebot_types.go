@@ -223,12 +223,13 @@ type TradeBotStatus struct {
 // stale by up to spec.introspection.interval.
 type BotStatus struct {
 	// State is freqtrade's own run state, from a successful poll's
-	// show_config response: running or stopped. Stopped is a normal,
-	// deliberate operational state (BotReachable stays True for it - see
-	// pollWithClient) - not a failure, and not the same thing as
-	// unreachable. unknown means the operator has never completed a poll
-	// that reached show_config at all; check BotReachable for why.
-	// +kubebuilder:validation:Enum=running;stopped;unknown
+	// show_config response: running, paused (it opens no new trades, but
+	// still looks after the open ones) or stopped. Paused and stopped are
+	// normal, deliberate operational states (BotReachable stays True for
+	// them - see pollWithClient) - not a failure, and not the same thing as
+	// unreachable. unknown means freqtrade reported something else, which
+	// LastPollError then quotes.
+	// +kubebuilder:validation:Enum=running;paused;stopped;unknown
 	State string `json:"state,omitempty"`
 
 	Version string `json:"version,omitempty"`
@@ -265,6 +266,7 @@ type BotStatus struct {
 // +kubebuilder:printcolumn:name="Command",type=string,JSONPath=`.spec.freqtrade_command`
 // +kubebuilder:printcolumn:name="Strategy",type=string,JSONPath=`.spec.strategy`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="State",type=string,JSONPath=`.status.bot.state`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:resource:shortName=tb;tbot
 

@@ -47,7 +47,7 @@ const (
 // DeleteBotMetrics can't drift out of sync with the Vecs' own declarations.
 var botMetricLabels = []string{labelNamespace, labelTradebot, "strategy", "exchange", "dry_run"}
 
-// BotUp, BotState, BotOpenTrades, BotMaxOpenTrades, BotProfitAbs,
+// BotUp, BotState, BotPaused, BotOpenTrades, BotMaxOpenTrades, BotProfitAbs,
 // BotProfitRatio, BotBalance, and BotLastPollTimestampSeconds are pushed by
 // BotPoller after every poll attempt (P4-3) - unlike ReconcileErrorsTotal
 // and ConfigRenderDuration above, or P4-2's own tradeBotCollector, these
@@ -67,7 +67,12 @@ var (
 
 	BotState = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "freqtrade_bot_state",
-		Help: "1 if the bot's own reported state is \"running\", 0 for \"stopped\" or unknown.",
+		Help: "1 if the bot's own reported state is \"running\", 0 for \"paused\", \"stopped\" or unknown.",
+	}, botMetricLabels)
+
+	BotPaused = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "freqtrade_bot_paused",
+		Help: "1 if the bot is paused: it opens no new trades, but still looks after the open ones. Else 0.",
 	}, botMetricLabels)
 
 	BotOpenTrades = prometheus.NewGaugeVec(prometheus.GaugeOpts{
@@ -111,6 +116,7 @@ func DeleteBotMetrics(namespace, tradeBot, strategy, exchange, dryRun string) {
 	}
 	BotUp.Delete(labels)
 	BotState.Delete(labels)
+	BotPaused.Delete(labels)
 	BotOpenTrades.Delete(labels)
 	BotMaxOpenTrades.Delete(labels)
 	BotProfitAbs.Delete(labels)
@@ -122,7 +128,7 @@ func DeleteBotMetrics(namespace, tradeBot, strategy, exchange, dryRun string) {
 func init() {
 	metrics.Registry.MustRegister(
 		ReconcileErrorsTotal, ConfigRenderDuration,
-		BotUp, BotState, BotOpenTrades, BotMaxOpenTrades,
+		BotUp, BotState, BotPaused, BotOpenTrades, BotMaxOpenTrades,
 		BotProfitAbs, BotProfitRatio, BotBalance, BotLastPollTimestampSeconds,
 	)
 }

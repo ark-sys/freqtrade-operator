@@ -2,6 +2,7 @@ package tradebot
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/prometheus/client_golang/prometheus"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -21,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	freqtradev1alpha1 "github.com/ark-sys/freqtrade-operator/api/v1alpha1"
+	freqtradev1beta1 "github.com/ark-sys/freqtrade-operator/api/v1beta1"
 	"github.com/ark-sys/freqtrade-operator/controllers/shared"
 	"github.com/ark-sys/freqtrade-operator/controllers/tradebot/botclient"
 	"github.com/ark-sys/freqtrade-operator/controllers/tradebot/resources"
@@ -43,6 +46,14 @@ const (
 	// sequential calls), not just a single HTTP request - botclient's own
 	// 5s per-request timeout already bounds each of those individually.
 	pollTimeout = 20 * time.Second
+)
+
+// The values of status.bot.state. All but unknown are freqtrade's own words.
+const (
+	stateRunning = "running"
+	statePaused  = "paused"
+	stateStopped = "stopped"
+	stateUnknown = "unknown"
 )
 
 // BotPoller polls every trade-mode TradeBot's own freqtrade REST API on its
@@ -231,6 +242,7 @@ func hasIntrospectionDisabledCondition(tradeBot *freqtradev1alpha1.TradeBot) boo
 // promises this stays neither True nor False, distinct from an actual poll
 // failure, and status.bot is deliberately left untouched (possibly stale,
 // but the condition itself is what tells a reader not to trust it).
+// StateReconciled would be stale as well, so it goes back to unverified.
 func (p *BotPoller) setIntrospectionDisabledCondition(
 	ctx context.Context, logger logr.Logger, tradeBot *freqtradev1alpha1.TradeBot,
 ) {
@@ -242,6 +254,7 @@ func (p *BotPoller) setIntrospectionDisabledCondition(
 			Message:            "spec.introspection.enabled is false; the operator is not polling this bot",
 			ObservedGeneration: tradeBot.Generation,
 		})
+		meta.SetStatusCondition(&tradeBot.Status.Conditions, stateUnverifiedCondition())
 	})
 	if err != nil {
 		logger.Error(err, "failed to set IntrospectionDisabled condition", "tradebot", client.ObjectKeyFromObject(tradeBot))
@@ -303,12 +316,36 @@ func (p *BotPoller) pollOne(ctx context.Context, logger logr.Logger, key types.N
 	p.recordMetrics(key, &tradeBot, freshStatus, reachable, exchange, balance)
 	p.updateBackoff(key, &tradeBot, reachable)
 
-	if err := patchTradeBotStatus(ctx, p.Client, &tradeBot, func() {
-		tradeBot.Status.Bot = mergeBotStatus(tradeBot.Status.Bot, freshStatus, reachable, metav1.Now())
-		meta.SetStatusCondition(&tradeBot.Status.Conditions, reachable)
-	}); err != nil {
+	if err := writePollResult(ctx, p.Client, &tradeBot, freshStatus, reachable, metav1.Now()); err != nil {
 		logger.Error(err, "failed to patch TradeBot status after poll", "tradebot", key)
 	}
+}
+
+// writePollResult writes what a poll found to tradeBot's status. For a bot that
+// should be Running that includes StateReconciled: no poll result starts a
+// reconcile for one (see stoppedBotPolled), so nothing else would update it.
+func writePollResult(
+	ctx context.Context, c client.Client, tradeBot *freqtradev1alpha1.TradeBot,
+	fresh *freqtradev1alpha1.BotStatus, reachable metav1.Condition, now metav1.Time,
+) error {
+	return patchTradeBotStatusForState(ctx, c, tradeBot, func(desired string) {
+		tradeBot.Status.Bot = mergeBotStatus(tradeBot.Status.Bot, fresh, reachable, now)
+		meta.SetStatusCondition(&tradeBot.Status.Conditions, reachable)
+		if desired != freqtradev1beta1.TradeBotStateRunning {
+			return
+		}
+		cond := stateUnverifiedCondition()
+		if reachable.Status == metav1.ConditionTrue {
+			cond = runningCondition(fresh.State)
+			before := meta.FindStatusCondition(tradeBot.Status.Conditions, cond.Type)
+			if fresh.State == stateStopped && before != nil && before.Reason == freqtradev1alpha1.ReasonStateChangeFailed {
+				// It is still stopped because the start call failed. Nothing
+				// repeats that call, so its error has to stay.
+				return
+			}
+		}
+		meta.SetStatusCondition(&tradeBot.Status.Conditions, cond)
+	})
 }
 
 // mergeBotStatus computes the new status.bot from this poll attempt's
@@ -391,7 +428,7 @@ func botBaseURL(tradeBot *freqtradev1alpha1.TradeBot) string {
 // bot is actively trading (verified directly against a real bot: an
 // api_server that's up but stopped still answers all three fine). Count,
 // Profit, and Balance are best-effort from there: freqtrade errors all
-// three whenever the bot isn't running - state == "stopped" is a normal,
+// three whenever the bot is stopped - state == "stopped" is a normal,
 // deliberate operational state, not a failure - so a failure on any of
 // them just leaves that one field unset (noted in LastPollError) without
 // touching BotReachable or blocking the other two. Only a Ping/ShowConfig/
@@ -427,6 +464,15 @@ func pollWithClient(
 	}
 
 	var degraded []string
+	switch config.State {
+	case stateRunning, statePaused, stateStopped:
+	default:
+		// The CRD allows no other word, and the API server refuses the whole
+		// status for a wrong one, with everything else this poll found.
+		// reload_config is one that freqtrade reports for a moment today.
+		botStatus.State = stateUnknown
+		degraded = append(degraded, fmt.Sprintf("state: freqtrade reports %.40q", config.State))
+	}
 	if count, err := c.Count(ctx); err != nil {
 		degraded = append(degraded, "count: "+err.Error())
 	} else {
@@ -492,10 +538,15 @@ func (p *BotPoller) recordMetrics(
 		return
 	}
 	state := 0.0
-	if botStatus.State == "running" {
+	if botStatus.State == stateRunning {
 		state = 1
 	}
 	shared.BotState.With(labels).Set(state)
+	paused := 0.0
+	if botStatus.State == statePaused {
+		paused = 1
+	}
+	shared.BotPaused.With(labels).Set(paused)
 	if botStatus.OpenTrades != nil {
 		shared.BotOpenTrades.With(labels).Set(float64(*botStatus.OpenTrades))
 	}
@@ -517,16 +568,65 @@ func formatFloat(f float64) string {
 	return strconv.FormatFloat(f, 'f', -1, 64)
 }
 
-// resolveCredentials reads back the same Basic Auth credentials
-// configbuilder already renders into this bot's config.json, applying the
-// identical secretRef-overrides-plaintext precedence (P3-1) so a bot
-// configured either way is still reachable. Also returns the exchange name
-// (from the same TradeBotConfig fetch), a metric label the poller has no
-// other cheap source for. A package-level function, not a *BotPoller
-// method (P4-4): shared verbatim by the poller and the TradeBot
-// reconciler's state reconciliation, which talks to a bot exactly the
-// same way but isn't a BotPoller.
+// resolveCredentials returns the Basic Auth credentials of tradeBot's REST API
+// and its exchange name, a metric label the poller has no other cheap source
+// for. A package-level function, not a *BotPoller method (P4-4): shared
+// verbatim by the poller and the TradeBot reconciler's state reconciliation,
+// which talks to a bot exactly the same way but isn't a BotPoller.
+//
+// If the TradeBotConfig or the Secret it names is gone, they come from the
+// config.json that was rendered before that, which the bot still runs with. But
+// only if spec.state is Stopped, to keep it stopped. One that should be Running
+// stays out of reach: a poll could find that somebody stopped it, and the
+// reconcile that comes with the new TradeBotConfig would start it again.
 func resolveCredentials(
+	ctx context.Context, c client.Client, tradeBot *freqtradev1alpha1.TradeBot,
+) (username, password, exchange string, err error) {
+	username, password, exchange, err = configuredCredentials(ctx, c, tradeBot)
+	if !apierrors.IsNotFound(err) {
+		return username, password, exchange, err
+	}
+	var tradeBotBeta freqtradev1beta1.TradeBot
+	if getErr := c.Get(ctx, client.ObjectKeyFromObject(tradeBot), &tradeBotBeta); getErr != nil ||
+		tradeBotBeta.Spec.State != freqtradev1beta1.TradeBotStateStopped {
+		return username, password, exchange, err
+	}
+	if u, p, e, ok := renderedCredentials(ctx, c, tradeBot); ok {
+		return u, p, e, nil
+	}
+	return username, password, exchange, err
+}
+
+// renderedCredentials reads them from the bot's config.json. ok is false if
+// there is none, or none with an api_server.
+func renderedCredentials(
+	ctx context.Context, c client.Client, tradeBot *freqtradev1alpha1.TradeBot,
+) (username, password, exchange string, ok bool) {
+	secretData, err := configbuilder.GetSecretData(
+		ctx, c, tradeBot.Namespace, resources.BuildSecret(*tradeBot, nil).Name,
+	)
+	if err != nil {
+		return "", "", "", false
+	}
+	var config struct {
+		APIServer *struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+		} `json:"api_server"`
+		Exchange struct {
+			Name string `json:"name"`
+		} `json:"exchange"`
+	}
+	if err := json.Unmarshal(secretData["config.json"], &config); err != nil || config.APIServer == nil {
+		return "", "", "", false
+	}
+	return config.APIServer.Username, config.APIServer.Password, config.Exchange.Name, true
+}
+
+// configuredCredentials reads them from the TradeBotConfig, applying the
+// secretRef-overrides-plaintext precedence (P3-1) configbuilder renders them
+// with, so a bot configured either way is still reachable.
+func configuredCredentials(
 	ctx context.Context, c client.Client, tradeBot *freqtradev1alpha1.TradeBot,
 ) (username, password, exchange string, err error) {
 	var tradeBotConfig freqtradev1alpha1.TradeBotConfig

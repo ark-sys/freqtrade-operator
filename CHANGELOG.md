@@ -21,6 +21,8 @@ tag as a starting point for the next section - a draft aid, not a substitute for
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-29
+
 ### Fixed
 - `ConfigDrift` clears once the bot's pod runs the new config. Under `spec.updateStrategy: Manual` it stayed `True` after
   `kubectl rollout restart`, and so did `freqtrade_operator_config_drift`, which looked as if the bot needed another
@@ -34,6 +36,40 @@ tag as a starting point for the next section - a draft aid, not a substitute for
   restarted a bot and then took the change back before the upgrade, 0.1.3 has left no trace of that, and the condition
   goes on saying `False`. Restart such a bot once to be sure. Going back to 0.1.3 can restart a bot that was restarted
   under `Manual` and set to `Auto` later, because 0.1.3 writes the current hash on its pod template again.
+- A bot with `spec.state: Stopped` is also stopped while the operator can't reconcile it, because its `Strategy` or
+  `TradeBotConfig` is missing or the config is invalid. It traded on, and `StateReconciled` could still say `True`. As
+  before, the first poll that finds it running gets it stopped, and again once per poll until it stays stopped. `Ready`,
+  the events and the retries report the problem as they did. If the `TradeBotConfig` or the Secret with the API credentials
+  is gone, the operator now talks to a `Stopped` bot with the credentials from the config it last rendered. So `BotReachable`
+  and `freqtrade_bot_up` say what that bot does, where they reported it as down. A bot that should be `Running` is still
+  reported as down then. Starting still waits for a reconcile that succeeds.
+- `StateReconciled` tells the truth about a bot that should be `Running`. When a poll finds it stopped, the condition is
+  `False` with the new reason `BotNotRunning`, and `BotUnreachable` when a poll can't reach it. It used to stay `True` in both
+  cases until something else about the bot changed. If the operator tried to start the bot and that failed, the condition
+  goes on saying so. A new bot also kept `BotUnreachable` after a poll had reached it. With
+  `spec.introspection.enabled: false` the condition no longer keeps its last value.
+  Nothing about starting changes. A bot that comes back stopped after a pod restart is still not started because of that:
+  the operator can't tell it from one that somebody stopped by hand. Set `initial_state: running` in its
+  `TradeBotConfig` for that, see [Bot state control](docs/usage.md#bot-state-control).
+- A paused bot no longer loses its status. The CRD didn't allow the state `paused`, so the API server refused everything a
+  poll had found, and `status.bot`, `BotReachable` and `StateReconciled` stayed at what they were before the pause.
+  With `spec.state: Stopped` a paused bot is now stopped. With `Running` it is left paused, and `StateReconciled`
+  says `False` with the reason `BotNotRunning`. Any other word freqtrade may report, such as `reload_config`, is stored as
+  `unknown` and quoted in `status.bot.lastPollError`. With `Running` the operator leaves such a bot alone, too.
+  This needs the new CRDs. `helm upgrade` doesn't install them, see
+  [Upgrading the CRDs themselves, via Helm](docs/upgrading.md#upgrading-the-crds-themselves-via-helm). Without them a
+  paused bot's status goes on being refused. Don't run 0.1.3 or older with the new CRDs for longer than the upgrade
+  takes, and mind that when you roll back: with them it sees that a bot is paused, and starts it at the next reconcile.
+- A write to a `TradeBot`'s status as `v1alpha1` no longer sets `spec.state: Stopped` back to `Running`. The API server
+  keeps the spec in such a write, but in its `v1alpha1` form, which had lost the state. The operator writes the status as
+  `v1beta1`, so this took another client. `v1alpha1` now shows a stopped bot with the annotation
+  `freqtrade.io/v1beta1-spec-state: Stopped`. It isn't stored, and `v1beta1` doesn't have it. Other `v1alpha1` writes to a
+  stopped bot are still refused.
+
+### Added
+- `freqtrade_bot_paused`, a gauge that is `1` for a paused bot. `freqtrade_bot_state` stays `0` for one. The Grafana
+  dashboard shows both.
+- `kubectl get tradebots` has a `STATE` column with what freqtrade reports, next to `PHASE`, which is about the pod.
 
 ## [0.1.3] - 2026-12-28
 
@@ -283,7 +319,8 @@ First tagged release.
   left in place as unreachable code.
 - Debug-oriented banner logging, full spec dumps, and stray `fmt.Println` calls from the reconcilers.
 
-[Unreleased]: https://github.com/ark-sys/freqtrade-operator/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/ark-sys/freqtrade-operator/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/ark-sys/freqtrade-operator/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/ark-sys/freqtrade-operator/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/ark-sys/freqtrade-operator/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/ark-sys/freqtrade-operator/compare/v0.1.0...v0.1.1

@@ -117,6 +117,8 @@
       "gridPos": { "h": 8, "w": 24, "x": 0, "y": 17 },
       "targets": [
         { "expr": "freqtrade_bot_up", "format": "table", "instant": true, "refId": "up" },
+        { "expr": "freqtrade_bot_state", "format": "table", "instant": true, "refId": "state" },
+        { "expr": "freqtrade_bot_paused", "format": "table", "instant": true, "refId": "paused" },
         { "expr": "freqtrade_bot_open_trades", "format": "table", "instant": true, "refId": "open_trades" },
         { "expr": "freqtrade_bot_max_open_trades", "format": "table", "instant": true, "refId": "max_open_trades" },
         { "expr": "freqtrade_bot_profit_abs", "format": "table", "instant": true, "refId": "profit_abs" },
@@ -131,7 +133,7 @@
         {
           "id": "organize",
           "options": {
-            "excludeByName": { "Time": true, "Time 1": true, "Time 2": true, "Time 3": true, "Time 4": true, "Time 5": true },
+            "excludeByName": { "Time": true, "Time 1": true, "Time 2": true, "Time 3": true, "Time 4": true, "Time 5": true, "Time 6": true, "Time 7": true, "Time 8": true },
             "renameByName": {
               "namespace": "Namespace",
               "tradebot": "TradeBot",
@@ -139,6 +141,8 @@
               "exchange": "Exchange",
               "dry_run": "Dry run",
               "Value #up": "Up",
+              "Value #state": "Running",
+              "Value #paused": "Paused",
               "Value #open_trades": "Open trades",
               "Value #max_open_trades": "Max open trades",
               "Value #profit_abs": "Profit (abs)",
