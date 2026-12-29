@@ -5,11 +5,11 @@ entries:
       category: Trading
       licenses: Apache-2.0
     apiVersion: v2
-    appVersion: v20261228-a66ecd2
-    created: "2026-12-28T17:15:26.887189454Z"
+    appVersion: v20261229-866e995
+    created: "2026-12-29T11:01:10.028276988Z"
     description: A Helm chart for deploying the Freqtrade Operator and its Custom
       Resource Definitions
-    digest: 93390fb244f00ffe0716f885e5904a5a6f7664325730b9c2d1fe513cef2fdf7e
+    digest: 8eb2528e68ca87ea2b4a752ede65ccdd263535e24bedcf9458e3a5662aa87cff
     home: https://github.com/ark-sys/freqtrade-operator
     keywords:
     - freqtrade
@@ -27,6 +27,6 @@ entries:
     - https://github.com/ark-sys/freqtrade-operator
     type: application
     urls:
-    - https://ark-sys.github.io/freqtrade-operator/freqtrade-operator-0.1.0-dev.20261228.a66ecd2.tgz
-    version: 0.1.0-dev.20261228.a66ecd2
-generated: "2026-12-28T17:15:26.878439581Z"
+    - https://ark-sys.github.io/freqtrade-operator/freqtrade-operator-0.1.0-dev.20261229.866e995.tgz
+    version: 0.1.0-dev.20261229.866e995
+generated: "2026-12-29T11:01:10.020759048Z"
