@@ -2,12 +2,14 @@ package tradebot
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	freqtradev1alpha1 "github.com/ark-sys/freqtrade-operator/api/v1alpha1"
@@ -41,6 +43,9 @@ func TestPlanConfigRollout(t *testing.T) {
 
 		wantTemplate, wantRunning string
 		wantDrift, wantRestarts   bool
+		// wantRecorded is what Auto leaves on the StatefulSet before it is
+		// applied. Under Manual that is wantRunning if it says "until".
+		wantRecorded string
 	}{
 		{name: "the pod is from before the change", template: "old", running: "old", pod: hourOld,
 			wantTemplate: "old", wantRunning: "old until 2026-01-01T12:00:00Z", wantDrift: true},
@@ -88,15 +93,19 @@ func TestPlanConfigRollout(t *testing.T) {
 		{name: "upgrade, and the config from before a restart is back", template: "new", driftSince: ptr.To(-90),
 			pod: hourOld, wantTemplate: "new", wantRunning: "new until 2026-01-01T10:30:00Z", wantDrift: true},
 
-		{name: "Auto restarts an old pod", auto: true, template: "old", running: "old", pod: hourOld,
-			wantTemplate: "new", wantRunning: "new", wantRestarts: true},
+		{name: "Auto restarts an old pod", auto: true, template: "old", pod: hourOld, wantTemplate: "new",
+			wantRunning: "new", wantRestarts: true, wantRecorded: "old until 2026-01-01T12:00:00Z"},
 		{name: "Auto leaves a pod alone that already restarted", auto: true, template: "old",
 			running: "old until 2026-01-01T12:00:00Z", pod: &podTimes{created: 1, started: 2},
 			wantTemplate: "old", wantRunning: "new"},
 		{name: "Auto restarts a pod whose template already has the hash", auto: true, template: "new", running: "old",
-			pod: hourOld, wantTemplate: "new-1767268800", wantRunning: "new", wantRestarts: true},
+			pod: hourOld, wantTemplate: "new-1767268800", wantRunning: "new", wantRestarts: true,
+			wantRecorded: "old until 2026-01-01T12:00:00Z"},
 		{name: "Auto does that once", auto: true, template: "new-1767268800", running: "new", pod: hourOld,
 			wantTemplate: "new-1767268800", wantRunning: "new"},
+		{name: "Auto restarts a pod that saw a change which never got to its template", auto: true, template: "new",
+			running: "new until 2026-01-01T11:00:00Z", pod: &podTimes{created: -30, started: -30},
+			wantTemplate: "new-1767268800", wantRunning: "new", wantRestarts: true},
 	}
 
 	for _, tt := range tests {
@@ -116,7 +125,7 @@ func TestPlanConfigRollout(t *testing.T) {
 			if tt.running != "" {
 				sts.Annotations = map[string]string{resources.RunningConfigAnnotation: tt.running}
 			}
-			c := fake.NewClientBuilder().WithScheme(newWorkloadStatusScheme(t)).WithObjects(&sts)
+			builder := fake.NewClientBuilder().WithScheme(newWorkloadStatusScheme(t)).WithObjects(&sts)
 			if tt.pod != nil {
 				status := corev1.ContainerStatus{Name: "freqtrade", RestartCount: tt.pod.restarts}
 				if tt.pod.waiting {
@@ -124,7 +133,7 @@ func TestPlanConfigRollout(t *testing.T) {
 				} else {
 					status.State.Running = &corev1.ContainerStateRunning{StartedAt: at(tt.pod.started)}
 				}
-				c.WithObjects(&corev1.Pod{
+				builder.WithObjects(&corev1.Pod{
 					ObjectMeta: metav1.ObjectMeta{
 						Name: "my-bot-0", Namespace: tradeBot.Namespace, CreationTimestamp: at(tt.pod.created),
 					},
@@ -132,7 +141,8 @@ func TestPlanConfigRollout(t *testing.T) {
 					Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{status}},
 				})
 			}
-			r := &Reconciler{APIReader: c.Build()}
+			c := builder.Build()
+			r := &Reconciler{Client: c, APIReader: c}
 
 			got, err := r.planConfigRollout(context.Background(), tradeBot, "new", changedAt)
 			if err != nil {
@@ -147,7 +157,20 @@ func TestPlanConfigRollout(t *testing.T) {
 			if got.drift != tt.wantDrift || got.restarts != tt.wantRestarts {
 				t.Errorf("got drift=%v restarts=%v, want %v and %v", got.drift, got.restarts, tt.wantDrift, tt.wantRestarts)
 			}
-			if want := tt.running != "" || tt.wantRunning != tt.wantTemplate; got.annotated != want {
+
+			recorded := tt.running
+			if tt.wantRecorded != "" {
+				recorded = tt.wantRecorded
+			} else if strings.Contains(tt.wantRunning, " until ") {
+				recorded = tt.wantRunning
+			}
+			if err := c.Get(context.Background(), client.ObjectKeyFromObject(&sts), &sts); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if annotation := sts.Annotations[resources.RunningConfigAnnotation]; annotation != recorded {
+				t.Errorf("got annotation %q on the StatefulSet, want %q", annotation, recorded)
+			}
+			if want := recorded != "" || tt.wantRunning != tt.wantTemplate; got.annotated != want {
 				t.Errorf("got annotated=%v, want %v", got.annotated, want)
 			}
 		})

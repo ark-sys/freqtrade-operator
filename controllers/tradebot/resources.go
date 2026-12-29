@@ -129,13 +129,25 @@ func (r *Reconciler) reconcileResources(
 
 	// 2. Create a ConfigMap for the Strategy script
 	strategyConfigMap := resources.BuildStrategyConfigMap(*tradeBot, *strategy)
-	if err := shared.Apply(ctx, r.Client, tradeBot, &strategyConfigMap); err != nil {
-		logger.Error(err, "Failed to apply Strategy ConfigMap")
-		return outcome, fmt.Errorf("failed to apply Strategy ConfigMap: %w", err)
+	strategyErr := shared.Apply(ctx, r.Client, tradeBot, &strategyConfigMap)
+
+	// 3. Find out whether the pod runs these two. That comes before anything else
+	// that can fail, and also if the ConfigMap was refused: the Secret may be a new
+	// one by now, and this is what remembers it.
+	rollout, err := r.planConfigRollout(
+		ctx, tradeBot, outcome.appliedConfigHash, lastChanged(&configSecret, &strategyConfigMap))
+	if strategyErr != nil {
+		logger.Error(strategyErr, "Failed to apply Strategy ConfigMap")
+		return outcome, fmt.Errorf("failed to apply Strategy ConfigMap: %w", strategyErr)
 	}
 	logger.V(2).Info("Strategy ConfigMap applied successfully", "name", strategyConfigMap.Name)
+	if err != nil {
+		logger.Error(err, "Failed to determine which config the pod runs")
+		return outcome, fmt.Errorf("failed to determine which config the pod runs: %w", err)
+	}
+	outcome.configDrift = rollout.drift
 
-	// 3. PVC storage may only grow, never shrink - the API server already
+	// 4. PVC storage may only grow, never shrink - the API server already
 	// enforces that (a request to reduce Resources.Requests.Storage is
 	// rejected), so an attempted shrink surfaces as a normal apply error
 	// here rather than the previous silent no-op.
@@ -145,14 +157,6 @@ func (r *Reconciler) reconcileResources(
 		return outcome, fmt.Errorf("failed to apply PVC: %w", err)
 	}
 	logger.V(2).Info("PVC applied successfully", "name", pvc.Name)
-
-	rollout, err := r.planConfigRollout(
-		ctx, tradeBot, outcome.appliedConfigHash, lastChanged(&configSecret, &strategyConfigMap))
-	if err != nil {
-		logger.Error(err, "Failed to determine which config the pod runs")
-		return outcome, fmt.Errorf("failed to determine which config the pod runs: %w", err)
-	}
-	outcome.configDrift = rollout.drift
 
 	sts := resources.BuildStatefulSet(
 		*tradeBot, r.defaultImage(), strategy.Spec.Name, configSecret.Name, strategyConfigMap.Name, pvc.Name,

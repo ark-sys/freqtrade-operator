@@ -110,6 +110,9 @@ type configRollout struct {
 // rolls out on its own. Manual (the default, D2) always keeps the hash that is
 // there, so this reconcile can never itself be what triggers a restart.
 //
+// It already records on the StatefulSet that the config has changed, see
+// recordChange. Everything else is up to the caller.
+//
 // Neither the StatefulSet nor the pod come from the cache. From a StatefulSet
 // that is behind, this would write an old hash back, and restart the bot. For
 // pods there is no cache, and "get" is all the operator may do with them.
@@ -159,6 +162,9 @@ func (r *Reconciler) planConfigRollout(
 	plan.running, plan.drift = plan.running.observe(rendered, changedAt, drifted, tradeBot.Name, &pod)
 	if plan.running.String() != recorded {
 		plan.annotated = true
+		if err := r.recordChange(ctx, &sts, plan.running); err != nil {
+			return configRollout{}, fmt.Errorf("failed to record the config change on the StatefulSet: %w", err)
+		}
 	}
 
 	if plan.drift && tradeBot.Spec.UpdateStrategy == "Auto" {
@@ -171,6 +177,26 @@ func (r *Reconciler) planConfigRollout(
 		return upToDate, nil
 	}
 	return plan, nil
+}
+
+// recordChange annotates sts with running if the config has changed since. That
+// can't wait for the StatefulSet to be applied. The API server may refuse that,
+// for a volumeMount without its volume for example, or something else that comes
+// first. A pod that is replaced meanwhile gets the new config all the same, and
+// once the change is taken back, nothing else would show that.
+//
+// If the pod runs the current config, this leaves it to the apply. Until then the
+// drift is only reported too long. And what this writes can outlive a rollback:
+// an operator up to v0.1.3 doesn't mention the annotation, but server-side apply
+// only removes what no other write has set. A recorded change stays true then,
+// but not that nothing has changed.
+func (r *Reconciler) recordChange(ctx context.Context, sts *appsv1.StatefulSet, running runningConfig) error {
+	if running.until.IsZero() {
+		return nil
+	}
+	patch := client.MergeFrom(sts.DeepCopy())
+	metav1.SetMetaDataAnnotation(&sts.ObjectMeta, resources.RunningConfigAnnotation, running.String())
+	return r.Patch(ctx, sts, patch, client.FieldOwner(shared.FieldOwner))
 }
 
 // lastChanged returns when this operator last changed something in one of objs,

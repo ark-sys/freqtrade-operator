@@ -2,6 +2,7 @@ package tradebot
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -31,6 +32,31 @@ func updateStakeAmount(ctx context.Context, configName, amount string) {
 	Expect(k8sClient.Get(ctx, key, &latestConfig)).To(Succeed())
 	latestConfig.Spec.Bot.StakeAmount = amount
 	Expect(k8sClient.Update(ctx, &latestConfig)).To(Succeed())
+}
+
+// setApp returns a function that sets a TradeBot's spec.app.
+func setApp(app *freqtradev1alpha1.TBAppConfig) func(context.Context, types.NamespacedName) {
+	return func(ctx context.Context, key types.NamespacedName) {
+		GinkgoHelper()
+		Eventually(func(g Gomega) {
+			var tradeBot freqtradev1alpha1.TradeBot
+			g.Expect(k8sClient.Get(ctx, key, &tradeBot)).To(Succeed())
+			tradeBot.Spec.App = app
+			g.Expect(k8sClient.Update(ctx, &tradeBot)).To(Succeed())
+		}).Should(Succeed())
+	}
+}
+
+// setScript returns a function that sets the script of a TradeBot's Strategy,
+// which has the same name.
+func setScript(script string) func(context.Context, types.NamespacedName) {
+	return func(ctx context.Context, key types.NamespacedName) {
+		GinkgoHelper()
+		var strategy freqtradev1alpha1.Strategy
+		Expect(k8sClient.Get(ctx, key, &strategy)).To(Succeed())
+		strategy.Spec.Script = script
+		Expect(k8sClient.Update(ctx, &strategy)).To(Succeed())
+	}
 }
 
 // This file covers P2-4: config.json is mounted from a Secret and read once
@@ -354,6 +380,49 @@ var _ = Describe("config drift after a restart", func() {
 		startContainer(ctx, key, time.Now(), 0)
 		Eventually(drift(ctx, key)).WithTimeout(noticed).WithPolling(eventuallyPoll).Should(Equal(metav1.ConditionTrue))
 	})
+
+	// Everything after the Secret can be refused. A pod that is replaced then gets
+	// the new config all the same, and must not pass for one with the old config
+	// once both changes are taken back.
+	DescribeTable("remembers a change that wasn't applied completely", func(
+		ctx SpecContext, name string, breakBot, mendBot func(context.Context, types.NamespacedName),
+	) {
+		key := createBotWithPod(ctx, name)
+		ready := func(g Gomega) string {
+			var tradeBot freqtradev1alpha1.TradeBot
+			g.Expect(k8sClient.Get(ctx, key, &tradeBot)).To(Succeed())
+			condition := findStatusCondition(tradeBot.Status.Conditions, freqtradev1alpha1.ConditionReady)
+			g.Expect(condition).NotTo(BeNil())
+			return condition.Reason
+		}
+		secret := func(g Gomega) string {
+			var secret corev1.Secret
+			secretKey := types.NamespacedName{Name: resources.ConfigSecretName(key.Name), Namespace: key.Namespace}
+			g.Expect(k8sClient.Get(ctx, secretKey, &secret)).To(Succeed())
+			return string(secret.Data["config.json"])
+		}
+		breakBot(ctx, key)
+		Eventually(ready).WithPolling(eventuallyPoll).Should(Equal(freqtradev1alpha1.ReasonReconcileError))
+		updateStakeAmount(ctx, key.Name, "200")
+		Eventually(secret).WithPolling(eventuallyPoll).Should(ContainSubstring(`"stake_amount": 200`))
+		replacePod(ctx, key)
+
+		updateStakeAmount(ctx, key.Name, originalStakeAmount)
+		Eventually(secret).WithPolling(eventuallyPoll).ShouldNot(ContainSubstring(`"stake_amount": 200`))
+		mendBot(ctx, key)
+		Eventually(ready).WithPolling(eventuallyPoll).Should(Equal(freqtradev1alpha1.ReasonWorkloadHealthy))
+		Expect(drift(ctx, key)(Default)).To(Equal(metav1.ConditionTrue))
+	},
+		Entry("because the StatefulSet is invalid", "drift-refused-sts",
+			setApp(&freqtradev1alpha1.TBAppConfig{PodSpec: &freqtradev1alpha1.PodSpec{
+				VolumeMounts: []corev1.VolumeMount{{Name: "no-such-volume", MountPath: "/data"}},
+			}}), setApp(nil)),
+		Entry("because the PVC can't be changed", "drift-refused-pvc",
+			setApp(&freqtradev1alpha1.TBAppConfig{PVCSpec: &freqtradev1alpha1.PVCSpec{StorageClassName: "other"}}),
+			setApp(nil)),
+		Entry("because the strategy is too long for a ConfigMap", "drift-refused-strategy",
+			setScript(validTestStrategyScript+"\n#"+strings.Repeat("x", 1<<20)), setScript(validTestStrategyScript)),
+	)
 
 	It("Auto restarts only a pod that doesn't run the config yet", func(ctx SpecContext) {
 		key := createBotWithPod(ctx, "drift-switch")
