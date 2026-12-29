@@ -45,6 +45,11 @@ tag as a starting point for the next section - a draft aid, not a substitute for
   [Upgrading the CRDs themselves, via Helm](docs/upgrading.md#upgrading-the-crds-themselves-via-helm). Without them a
   paused bot's status goes on being refused. Don't run 0.1.3 or older with the new CRDs for longer than the upgrade
   takes, and mind that when you roll back: with them it sees that a bot is paused, and starts it at the next reconcile.
+- A write to a `TradeBot`'s status as `v1alpha1` no longer sets `spec.state: Stopped` back to `Running`. The API server
+  keeps the spec in such a write, but in its `v1alpha1` form, which had lost the state. The operator writes the status as
+  `v1beta1`, so this took another client. `v1alpha1` now shows a stopped bot with the annotation
+  `freqtrade.io/v1beta1-spec-state: Stopped`. It isn't stored, and `v1beta1` doesn't have it. Other `v1alpha1` writes to a
+  stopped bot are still refused.
 
 ### Added
 - `freqtrade_bot_paused`, a gauge that is `1` for a paused bot. `freqtrade_bot_state` stays `0` for one. The Grafana

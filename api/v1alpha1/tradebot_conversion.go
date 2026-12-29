@@ -3,10 +3,19 @@ package v1alpha1
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 
 	"github.com/ark-sys/freqtrade-operator/api/v1beta1"
 	"sigs.k8s.io/controller-runtime/pkg/conversion"
 )
+
+// StateAnnotation carries spec.state: Stopped through v1alpha1, which has no
+// field for it. Any v1alpha1 write goes through that version and back, also one
+// to the status subresource: the API server puts the old spec back there, but
+// as converted to the version of the request. Without this, a status write
+// would set a stopped bot to Running. ConvertFrom adds it and ConvertTo takes it
+// out again, so it is never stored.
+const StateAnnotation = "freqtrade.io/v1beta1-spec-state"
 
 // ConvertTo converts this v1alpha1 TradeBot to the v1beta1 Hub (P6-5).
 // Fails loudly, per the plan's own instruction, rather than silently
@@ -31,6 +40,11 @@ func (t *TradeBot) ConvertTo(dstRaw conversion.Hub) error {
 	}
 
 	dst.ObjectMeta = t.ObjectMeta
+	dst.Annotations = withoutStateAnnotation(t.Annotations)
+	// Nothing validates the result, so no other value may get through.
+	if t.Annotations[StateAnnotation] == v1beta1.TradeBotStateStopped {
+		dst.Spec.State = v1beta1.TradeBotStateStopped
+	}
 
 	dst.Spec.ConfigRef.Name = t.Spec.Config
 	dst.Spec.StrategyRef.Name = t.Spec.Strategy
@@ -71,11 +85,21 @@ func (t *TradeBot) ConvertTo(dstRaw conversion.Hub) error {
 // ConvertFrom converts the v1beta1 Hub to this v1alpha1 TradeBot -
 // unlike ConvertTo, always succeeds: everything a v1beta1 TradeBot can
 // express, a v1alpha1 one already could (trade mode was always its
-// default), so there's no lossy or rejected direction converting down.
+// default) or carries as StateAnnotation, so there's no lossy or rejected
+// direction converting down.
 func (t *TradeBot) ConvertFrom(srcRaw conversion.Hub) error {
 	src := srcRaw.(*v1beta1.TradeBot)
 
 	t.ObjectMeta = src.ObjectMeta
+	t.Annotations = withoutStateAnnotation(src.Annotations)
+	// Running needs no annotation, it is the default of the field.
+	if src.Spec.State == v1beta1.TradeBotStateStopped {
+		t.Annotations = maps.Clone(t.Annotations)
+		if t.Annotations == nil {
+			t.Annotations = map[string]string{}
+		}
+		t.Annotations[StateAnnotation] = src.Spec.State
+	}
 
 	t.Spec.Config = src.Spec.ConfigRef.Name
 	t.Spec.Strategy = src.Spec.StrategyRef.Name
@@ -84,18 +108,11 @@ func (t *TradeBot) ConvertFrom(srcRaw conversion.Hub) error {
 	// left at their zero value, which is exactly "trade" (the default a
 	// blank FreqtradeCommand already means).
 	//
-	// src.Spec.State (P4-4) has no v1alpha1 destination at all - silently
-	// dropped here, same as ConvertTo below never sets it going the other
-	// way. This is genuinely lossy, unlike everything else in this
-	// function: a v1alpha1 write to an object that has State=Stopped set
-	// would silently convert it back to the default (Running) once
-	// persisted. Nothing at this layer can prevent that - ConvertTo, given
-	// only the object being converted, has no way to know a different
-	// value was ever stored. The actual guard lives one layer up, in
-	// api/v1alpha1/tradebot_webhook.go's validate, which rejects a
-	// v1alpha1 write outright once State has ever been set to anything
-	// but the default (verified directly: without that guard, an
-	// unrelated field edit was enough to silently reset a Stopped bot).
+	// src.Spec.State (P4-4) has no v1alpha1 field either, see StateAnnotation.
+	// A v1alpha1 client that replaces the whole object, from a manifest for
+	// example, doesn't send the annotation, and that would still set a
+	// Stopped bot back to Running. api/v1alpha1/tradebot_webhook.go's
+	// validate refuses such writes.
 
 	if src.Spec.App != nil {
 		var app TBAppConfig
@@ -127,6 +144,17 @@ func (t *TradeBot) ConvertFrom(srcRaw conversion.Hub) error {
 	}
 
 	return nil
+}
+
+// withoutStateAnnotation returns annotations without StateAnnotation. The map
+// belongs to the object being converted, so it is copied if it has to change.
+func withoutStateAnnotation(annotations map[string]string) map[string]string {
+	if _, ok := annotations[StateAnnotation]; !ok {
+		return annotations
+	}
+	annotations = maps.Clone(annotations)
+	delete(annotations, StateAnnotation)
+	return annotations
 }
 
 // convertJSON round-trips src through JSON to populate dst - used for

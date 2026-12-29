@@ -62,7 +62,10 @@ the reference-type and naming conventions the rest of `v1beta1` established.
 a `v1alpha1` `TradeBot` with `spec.freqtrade_command` set to anything other than `trade` (the old
 "Job mode" - one-shot backtesting runs done via `TradeBot` itself, before `Backtest` existed as
 its own CRD) has no `v1beta1` equivalent at all, and the conversion webhook rejects converting one
-rather than silently dropping what it was configured to do. Round-trip correctness for everything
+rather than silently dropping what it was configured to do. The other way round, `v1beta1`'s
+`spec.state` has no `v1alpha1` field. Every `v1alpha1` write, also one to the status, takes the stored
+object through `v1alpha1` and back, so `Stopped` travels as the annotation
+`freqtrade.io/v1beta1-spec-state`, which is never stored. Round-trip correctness for everything
 that *does* convert cleanly is covered by a fuzz test
 (`api/v1alpha1/tradebot_conversion_test.go`) - the thing worth guarding against here is a field
 silently dropped in one direction, which a handful of hand-written example conversions won't

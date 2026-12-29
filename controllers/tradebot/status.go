@@ -16,17 +16,11 @@ import (
 // reconcile's own status patch alike - goes through v1beta1 instead of
 // tradeBot's own v1alpha1 type (P4-4).
 //
-// Why: v1alpha1 has no Spec.State field at all, and this is not just a
-// theoretical gap - verified directly against envtest: a v1alpha1-typed
-// Status().Update() round-trips the *whole* object through the same
-// conversion a full Update() does, to reach the storage version, and
-// silently resets Spec.State to its CRD default on every single status
-// write, not just a spec write. Since a status patch happens on every
-// reconcile (and every poll), leaving any of these nine call sites on
-// v1alpha1 would mean a Stopped bot gets silently reset back to Running
-// on the very next unrelated status update - regardless of the
-// finalizer-add/remove fix in main.go's Reconcile, which only closed the
-// spec-write half of this.
+// Why: v1alpha1 has no Spec.State field at all, and a status write
+// round-trips the *whole* object through the version of the request.
+// v1alpha1.StateAnnotation carries the state through that by now, but not
+// having to rely on it is better still: a status patch happens on every
+// reconcile and every poll.
 //
 // mutate is untouched by this: it still reads/writes tradeBot.Status
 // exactly as every caller already does. Only the type actually

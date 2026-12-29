@@ -227,14 +227,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 				return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 			}
 			// Fetched and updated as v1beta1, not tradeBot's own v1alpha1
-			// copy (P4-4): v1alpha1 has no Spec.State field at all, so a
-			// v1alpha1 Update round-trips the whole object through a
-			// conversion that silently resets any v1beta1-only field back
-			// to its CRD default - verified directly, this reset a Stopped
-			// bot back to Running. Every write this reconciler makes to a
-			// TradeBot's own spec/metadata goes through v1beta1 for
-			// exactly this reason; reads of fields v1alpha1 still carries
-			// (Config, Strategy, App, ...) keep using tradeBot above.
+			// copy (P4-4): v1alpha1 has no Spec.State field, and the webhook
+			// refuses v1alpha1 writes to a Stopped bot. Every write this
+			// reconciler makes to a TradeBot's own spec/metadata goes through
+			// v1beta1 for exactly this reason; reads of fields v1alpha1 still
+			// carries (Config, Strategy, App, ...) keep using tradeBot above.
 			var latestTradeBotBeta freqtradev1beta1.TradeBot
 			latestKey := client.ObjectKey{Namespace: tradeBot.Namespace, Name: tradeBot.Name}
 			if getErr := r.Get(ctx, latestKey, &latestTradeBotBeta); getErr != nil {

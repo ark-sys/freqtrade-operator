@@ -168,4 +168,6 @@ blindly. A bot that should be stopped is dealt with as soon as a poll reaches it
 
 `spec.state` exists only on `v1beta1` - see [upgrading.md](upgrading.md) if you're still creating
 TradeBots as `v1alpha1`. While it is `Stopped`, the bot can only be changed through `v1beta1`: a `v1alpha1` write
-has no field for it and would set the bot back to `Running`, so it's refused.
+has no field for it and could set the bot back to `Running`, so it's refused. Writes to its status are fine in both
+versions. Read as `v1alpha1`, a stopped bot has the annotation `freqtrade.io/v1beta1-spec-state: Stopped`. Keep it in a
+backup: a bot restored from a `v1alpha1` copy without it starts out as `Running`. In `v1beta1` it doesn't exist.

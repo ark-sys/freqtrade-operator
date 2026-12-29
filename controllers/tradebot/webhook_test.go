@@ -214,6 +214,62 @@ var _ = Describe("TradeBot admission webhook (P1-4)", func() {
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(tradeBot), tradeBot)).To(Succeed())
 			Expect(tradeBot.Spec.State).To(Equal(freqtradev1beta1.TradeBotStateStopped))
 		})
+
+		It("keeps it in a copy that was read as v1alpha1, a backup for example", func(ctx SpecContext) {
+			tradeBot := createStoppedBot(ctx, "wh-stopped-original")
+			var old freqtradev1alpha1.TradeBot
+			var got freqtradev1beta1.TradeBot
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(tradeBot), &old)).To(Succeed())
+			restored := &freqtradev1alpha1.TradeBot{Spec: old.Spec, ObjectMeta: metav1.ObjectMeta{
+				Name: "wh-stopped-restored", Namespace: testNamespace, Annotations: old.Annotations,
+			}}
+			Expect(k8sClient.Create(ctx, restored)).To(Succeed())
+			DeferCleanup(k8sClient.Delete, restored)
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(restored), &got)).To(Succeed())
+			Expect(got.Spec.State).To(Equal(freqtradev1beta1.TradeBotStateStopped))
+		})
+
+		// The webhook doesn't cover these. The API server keeps the old spec for
+		// them, but the v1alpha1 version of it.
+		DescribeTable("keeps it when its status is written as v1alpha1",
+			func(ctx SpecContext, name string, write func(context.Context, *freqtradev1alpha1.TradeBot) error) {
+				tradeBot := createStoppedBot(ctx, name)
+				key := client.ObjectKeyFromObject(tradeBot)
+				Eventually(func(g Gomega) {
+					var old freqtradev1alpha1.TradeBot
+					g.Expect(k8sClient.Get(ctx, key, &old)).To(Succeed())
+					g.Expect(write(ctx, &old)).To(Succeed())
+				}).Should(Succeed())
+
+				Expect(k8sClient.Get(ctx, key, tradeBot)).To(Succeed())
+				Expect(tradeBot.Status.Message).To(Equal("written as v1alpha1"))
+				Expect(tradeBot.Spec.State).To(Equal(freqtradev1beta1.TradeBotStateStopped))
+				Expect(tradeBot.Annotations).To(BeEmpty(), "nothing of the v1alpha1 version may be stored")
+			},
+			Entry("by an update", "wh-status-update", func(ctx context.Context, tradeBot *freqtradev1alpha1.TradeBot) error {
+				tradeBot.Status.Message = "written as v1alpha1"
+				return k8sClient.Status().Update(ctx, tradeBot)
+			}),
+			// The API server ignores the metadata in a status write, so leaving out
+			// the annotation that carries the state doesn't matter.
+			Entry("by an update with metadata of its own", "wh-status-update-meta",
+				func(ctx context.Context, tradeBot *freqtradev1alpha1.TradeBot) error {
+					tradeBot.Annotations = nil
+					tradeBot.Status.Message = "written as v1alpha1"
+					return k8sClient.Status().Update(ctx, tradeBot)
+				}),
+			Entry("by a merge patch", "wh-status-merge", func(ctx context.Context, tradeBot *freqtradev1alpha1.TradeBot) error {
+				return k8sClient.Status().Patch(ctx, tradeBot,
+					client.RawPatch(types.MergePatchType, []byte(`{"status":{"message":"written as v1alpha1"}}`)))
+			}),
+			Entry("by server-side apply", "wh-status-apply",
+				func(ctx context.Context, tradeBot *freqtradev1alpha1.TradeBot) error {
+					return k8sClient.Status().Patch(ctx, tradeBot, client.RawPatch(types.ApplyPatchType, []byte(fmt.Sprintf(
+						`{"apiVersion":"freqtrade.io/v1alpha1","kind":"TradeBot","metadata":{"name":%q},`+
+							`"status":{"message":"written as v1alpha1"}}`, tradeBot.Name))),
+						client.FieldOwner("someone"), client.ForceOwnership)
+				}),
+		)
 	})
 
 	// The mirror image: a v1alpha1 write to a TradeBot

@@ -137,16 +137,15 @@ func (v *TradeBotCustomValidator) validate(ctx context.Context, tradeBot *TradeB
 			minIntrospectionInterval, tradeBot.Spec.Introspection.Interval.Duration)
 	}
 
-	// P4-4: v1alpha1 has no spec.state field at all, so a v1alpha1 write
-	// has no way to carry it through - ConvertTo, given only this
-	// incoming object, cannot know what the currently-stored value even
-	// is, so it always comes back at the CRD default (Running) once this
-	// write lands. Verified directly: a completely unrelated v1alpha1
-	// field edit was enough to silently reset a Stopped bot back to
-	// Running this way. On a Create this Get 404s (nothing stored yet)
-	// and the check is a no-op; on an Update, reject rather than risk it
-	// - while spec.state is Stopped, v1beta1 is the only version this
-	// object can safely be written through.
+	// P4-4: v1alpha1 has no spec.state field at all. StateAnnotation carries
+	// Stopped through a v1alpha1 write that starts from the stored object,
+	// but one that replaces it, from a manifest for example, doesn't have the
+	// annotation, and the bot would be back at the CRD default (Running) once
+	// it lands. Such a client doesn't know about the state, so reject every
+	// v1alpha1 write rather than tell them apart: while spec.state is
+	// Stopped, v1beta1 is the only version this object can be written
+	// through. On a Create this Get 404s (nothing stored yet) and the check is
+	// a no-op. Status writes don't come through here, and don't need to.
 	var stored v1beta1.TradeBot
 	storedKey := types.NamespacedName{Name: tradeBot.Name, Namespace: tradeBot.Namespace}
 	if err := v.Client.Get(ctx, storedKey, &stored); err == nil &&
