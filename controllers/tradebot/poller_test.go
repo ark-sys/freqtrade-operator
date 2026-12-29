@@ -3,6 +3,7 @@ package tradebot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,9 +11,11 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	freqtradev1alpha1 "github.com/ark-sys/freqtrade-operator/api/v1alpha1"
 	freqtradev1beta1 "github.com/ark-sys/freqtrade-operator/api/v1beta1"
+	"github.com/ark-sys/freqtrade-operator/controllers/shared"
 	"github.com/ark-sys/freqtrade-operator/controllers/tradebot/botclient"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -425,6 +428,66 @@ func TestPollWithClient_PartialBestEffortFailureDoesNotAffectReachability(t *tes
 	}
 	if strings.Contains(status.LastPollError, "count:") || strings.Contains(status.LastPollError, "balance:") {
 		t.Errorf("expected LastPollError to mention only the failing endpoint, got %q", status.LastPollError)
+	}
+}
+
+// TestPollWithClient_State: a state the CRD doesn't allow would cost the whole
+// poll result, so an unknown word is replaced and quoted in the error.
+func TestPollWithClient_State(t *testing.T) {
+	for _, tt := range []struct{ reported, want, wantError string }{
+		{"running", stateRunning, ""},
+		{"paused", statePaused, ""},
+		{"stopped", stateStopped, ""},
+		{"reload_config", stateUnknown, `state: freqtrade reports "reload_config"`},
+		{"", stateUnknown, `state: freqtrade reports ""`},
+		{strings.Repeat("x", 1000), stateUnknown, `state: freqtrade reports "` + strings.Repeat("x", 40) + `"`},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == pathShowConfig {
+				_, _ = fmt.Fprintf(w, `{"state":%q}`, tt.reported)
+				return
+			}
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		status, reachable, _ := pollWithClient(
+			context.Background(), botclient.New(srv.URL, "", ""), &freqtradev1alpha1.TradeBot{})
+		srv.Close()
+		if reachable.Status != metav1.ConditionTrue {
+			t.Fatalf("%.20q: expected the bot to be reachable, got %+v", tt.reported, reachable)
+		}
+		if status.State != tt.want {
+			t.Errorf("%.20q: expected state %q, got %q", tt.reported, tt.want, status.State)
+		}
+		if got := strings.TrimPrefix(status.LastPollError, "best-effort fields unavailable: "); got != tt.wantError {
+			t.Errorf("%.20q: expected error %q, got %q", tt.reported, tt.wantError, got)
+		}
+	}
+}
+
+// A paused bot still looks after its open trades, a stopped one doesn't.
+// freqtrade_bot_state is 0 for both, so it takes freqtrade_bot_paused as well.
+func TestRecordMetrics_State(t *testing.T) {
+	key := types.NamespacedName{Name: "metrics-bot", Namespace: "trading"}
+	tradeBot := &freqtradev1alpha1.TradeBot{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}}
+	p := &BotPoller{state: map[types.NamespacedName]*pollState{key: {}}}
+	reachable := metav1.Condition{Status: metav1.ConditionTrue}
+	labels := []string{key.Namespace, key.Name, "", "binance", "unknown"}
+
+	for _, tt := range []struct {
+		state           string
+		running, paused float64
+	}{{stateRunning, 1, 0}, {statePaused, 0, 1}, {stateStopped, 0, 0}, {stateUnknown, 0, 0}} {
+		p.recordMetrics(key, tradeBot, &freqtradev1alpha1.BotStatus{State: tt.state}, reachable, "binance", nil)
+		running := testutil.ToFloat64(shared.BotState.WithLabelValues(labels...))
+		paused := testutil.ToFloat64(shared.BotPaused.WithLabelValues(labels...))
+		if running != tt.running || paused != tt.paused {
+			t.Errorf("%s: got freqtrade_bot_state %v and freqtrade_bot_paused %v", tt.state, running, paused)
+		}
+	}
+	before := testutil.CollectAndCount(shared.BotPaused)
+	shared.DeleteBotMetrics(labels[0], labels[1], labels[2], labels[3], labels[4])
+	if after := testutil.CollectAndCount(shared.BotPaused); after != before-1 {
+		t.Errorf("expected the freqtrade_bot_paused series of a deleted bot to go, had %d, have %d", before, after)
 	}
 }
 

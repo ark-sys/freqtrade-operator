@@ -153,7 +153,7 @@ type IntrospectionSpec struct {
 // BotStatus is a snapshot of a bot's own freqtrade REST API responses
 // (P4-3) - identical to v1alpha1's.
 type BotStatus struct {
-	// +kubebuilder:validation:Enum=running;stopped;unknown
+	// +kubebuilder:validation:Enum=running;paused;stopped;unknown
 	State          string       `json:"state,omitempty"`
 	Version        string       `json:"version,omitempty"`
 	DryRun         *bool        `json:"dryRun,omitempty"`
@@ -202,6 +202,7 @@ type TradeBotStatus struct {
 // +kubebuilder:storageversion
 // +kubebuilder:printcolumn:name="Strategy",type=string,JSONPath=`.spec.strategyRef.name`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="State",type=string,JSONPath=`.status.bot.state`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:resource:shortName=tb;tbot
 

@@ -27,6 +27,9 @@ spec:
     - jsonPath: .status.phase
       name: Phase
       type: string
+    - jsonPath: .status.bot.state
+      name: State
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -6499,13 +6502,15 @@ spec:
                   state:
                     description: |-
                       State is freqtrade's own run state, from a successful poll's
-                      show_config response: running or stopped. Stopped is a normal,
-                      deliberate operational state (BotReachable stays True for it - see
-                      pollWithClient) - not a failure, and not the same thing as
-                      unreachable. unknown means the operator has never completed a poll
-                      that reached show_config at all; check BotReachable for why.
+                      show_config response: running, paused (it opens no new trades, but
+                      still looks after the open ones) or stopped. Paused and stopped are
+                      normal, deliberate operational states (BotReachable stays True for
+                      them - see pollWithClient) - not a failure, and not the same thing as
+                      unreachable. unknown means freqtrade reported something else, which
+                      LastPollError then quotes.
                     enum:
                     - running
+                    - paused
                     - stopped
                     - unknown
                     type: string
@@ -6615,6 +6620,9 @@ spec:
       type: string
     - jsonPath: .status.phase
       name: Phase
+      type: string
+    - jsonPath: .status.bot.state
+      name: State
       type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
@@ -13042,6 +13050,7 @@ spec:
                   state:
                     enum:
                     - running
+                    - paused
                     - stopped
                     - unknown
                     type: string

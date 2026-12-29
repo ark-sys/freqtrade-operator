@@ -36,6 +36,20 @@ tag as a starting point for the next section - a draft aid, not a substitute for
   Nothing about starting changes. A bot that comes back stopped after a pod restart is still not started because of that:
   the operator can't tell it from one that somebody stopped by hand. Set `initial_state: running` in its
   `TradeBotConfig` for that, see [Bot state control](docs/usage.md#bot-state-control).
+- A paused bot no longer loses its status. The CRD didn't allow the state `paused`, so the API server refused everything a
+  poll had found, and `status.bot`, `BotReachable` and `StateReconciled` stayed at what they were before the pause.
+  With `spec.state: Stopped` a paused bot is now stopped. With `Running` it is left paused, and `StateReconciled`
+  says `False` with the reason `BotNotRunning`. Any other word freqtrade may report, such as `reload_config`, is stored as
+  `unknown` and quoted in `status.bot.lastPollError`. With `Running` the operator leaves such a bot alone, too.
+  This needs the new CRDs. `helm upgrade` doesn't install them, see
+  [Upgrading the CRDs themselves, via Helm](docs/upgrading.md#upgrading-the-crds-themselves-via-helm). Without them a
+  paused bot's status goes on being refused. Don't run 0.1.3 or older with the new CRDs for longer than the upgrade
+  takes, and mind that when you roll back: with them it sees that a bot is paused, and starts it at the next reconcile.
+
+### Added
+- `freqtrade_bot_paused`, a gauge that is `1` for a paused bot. `freqtrade_bot_state` stays `0` for one. The Grafana
+  dashboard shows both.
+- `kubectl get tradebots` has a `STATE` column with what freqtrade reports, next to `PHASE`, which is about the pod.
 
 ## [0.1.3] - 2026-12-28
 

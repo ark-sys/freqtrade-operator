@@ -131,8 +131,8 @@ It's not the same thing as [Bot introspection](monitoring.md#bot-introspection) 
 `spec.state` is for changing a **running** bot's state without the restart that avoiding open positions is the
 whole point of.
 
-**`Stopped`** is enforced. When a poll finds the bot running, because its pod restarted or somebody started it by hand,
-the operator stops it again, once per poll until it stays stopped. Only a poll tells it, so a bot that comes up trading
+**`Stopped`** is enforced. When a poll finds the bot running or paused, because its pod restarted or somebody started it by
+hand, the operator stops it again, once per poll until it stays stopped. Only a poll tells it, so a bot that comes up trading
 (`initial_state: running`) trades until the next one. That takes about `spec.introspection.interval` (60s by default),
 or up to ten times that if polls failed while the bot was down. A bot you create as `Stopped` is no different. Without
 polls (`spec.introspection.enabled: false`) the operator doesn't notice that a bot runs again. The operator also stops a
@@ -154,6 +154,12 @@ A bot you stopped by hand doesn't stay stopped either. The operator starts it ag
 look at the bot: a change to its spec, annotations, config or strategy, a restart of its pod after a poll has seen it
 stopped, or a restart of the operator itself, so also an operator upgrade. Set `state: Stopped` on a bot that has to stay
 stopped.
+
+**A paused bot** (`/pause` in Telegram, or `initial_state: paused`) opens no new trades, but still looks after its open
+ones. `state` has no value for it. With `Stopped` the operator stops it like a running one. With `Running` it leaves it
+paused, also when it reconciles the bot, because somebody chose that. `StateReconciled` is `False` with the reason
+`BotNotRunning` then, and the message says that the bot is paused. The same goes for a state that the operator
+doesn't know. freqtrade forgets a pause when the pod restarts and starts in its `initial_state` again.
 
 The operator only ever calls start/stop - never anything that opens or closes a position (force-exiting,
 force-buying, or force-entering a trade); those stay with you. It also never acts on a bot it can't currently

@@ -48,10 +48,12 @@ const (
 	pollTimeout = 20 * time.Second
 )
 
-// What freqtrade calls its states, also in status.bot.state.
+// The values of status.bot.state. All but unknown are freqtrade's own words.
 const (
 	stateRunning = "running"
+	statePaused  = "paused"
 	stateStopped = "stopped"
+	stateUnknown = "unknown"
 )
 
 // BotPoller polls every trade-mode TradeBot's own freqtrade REST API on its
@@ -329,10 +331,14 @@ func writePollResult(
 	return patchTradeBotStatusForState(ctx, c, tradeBot, func(desired string) {
 		tradeBot.Status.Bot = mergeBotStatus(tradeBot.Status.Bot, fresh, reachable, now)
 		meta.SetStatusCondition(&tradeBot.Status.Conditions, reachable)
-		if desired == freqtradev1beta1.TradeBotStateRunning {
-			meta.SetStatusCondition(&tradeBot.Status.Conditions,
-				polledRunningCondition(reachable, tradeBot.Status.Bot.State))
+		if desired != freqtradev1beta1.TradeBotStateRunning {
+			return
 		}
+		cond := stateUnverifiedCondition()
+		if reachable.Status == metav1.ConditionTrue {
+			cond = runningCondition(fresh.State)
+		}
+		meta.SetStatusCondition(&tradeBot.Status.Conditions, cond)
 	})
 }
 
@@ -416,7 +422,7 @@ func botBaseURL(tradeBot *freqtradev1alpha1.TradeBot) string {
 // bot is actively trading (verified directly against a real bot: an
 // api_server that's up but stopped still answers all three fine). Count,
 // Profit, and Balance are best-effort from there: freqtrade errors all
-// three whenever the bot isn't running - state == "stopped" is a normal,
+// three whenever the bot is stopped - state == "stopped" is a normal,
 // deliberate operational state, not a failure - so a failure on any of
 // them just leaves that one field unset (noted in LastPollError) without
 // touching BotReachable or blocking the other two. Only a Ping/ShowConfig/
@@ -452,6 +458,15 @@ func pollWithClient(
 	}
 
 	var degraded []string
+	switch config.State {
+	case stateRunning, statePaused, stateStopped:
+	default:
+		// The CRD allows no other word, and the API server refuses the whole
+		// status for a wrong one, with everything else this poll found.
+		// reload_config is one that freqtrade reports for a moment today.
+		botStatus.State = stateUnknown
+		degraded = append(degraded, fmt.Sprintf("state: freqtrade reports %.40q", config.State))
+	}
 	if count, err := c.Count(ctx); err != nil {
 		degraded = append(degraded, "count: "+err.Error())
 	} else {
@@ -521,6 +536,11 @@ func (p *BotPoller) recordMetrics(
 		state = 1
 	}
 	shared.BotState.With(labels).Set(state)
+	paused := 0.0
+	if botStatus.State == statePaused {
+		paused = 1
+	}
+	shared.BotPaused.With(labels).Set(paused)
 	if botStatus.OpenTrades != nil {
 		shared.BotOpenTrades.With(labels).Set(float64(*botStatus.OpenTrades))
 	}

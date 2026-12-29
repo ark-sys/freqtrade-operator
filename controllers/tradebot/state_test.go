@@ -240,6 +240,16 @@ func TestReconcileState_StopSentSincePoll(t *testing.T) {
 			wantReason: freqtradev1alpha1.ReasonAsExpected},
 		{name: "the start failed: try again", calls: []string{stopped, running}, startFails: true, desired: running,
 			wantReason: freqtradev1alpha1.ReasonStateChangeFailed},
+		{name: "paused by hand, should run: leave it", nextPoll: "paused", desired: running,
+			wantReason: freqtradev1alpha1.ReasonBotNotRunning},
+		{name: "in an unknown state, should run: leave it", nextPoll: "unknown", desired: running,
+			wantReason: freqtradev1alpha1.ReasonBotNotRunning},
+		{name: "stopped, should run: start it", nextPoll: "stopped", desired: running,
+			wantReason: freqtradev1alpha1.ReasonStateChangeFailed},
+		{name: "paused, should be stopped: stop it", nextPoll: "paused", desired: stopped,
+			wantReason: freqtradev1alpha1.ReasonStateChangeFailed},
+		{name: "in an unknown state, should be stopped: stop it", nextPoll: "unknown", desired: stopped,
+			wantReason: freqtradev1alpha1.ReasonStateChangeFailed},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			scheme := newWorkloadStatusScheme(t)
@@ -377,6 +387,7 @@ func TestStoppedBotPolled(t *testing.T) {
 		want       bool
 	}{
 		{"seen running", stopped, next, reachable, "running", freqtradev1alpha1.ReasonAsExpected, true},
+		{"seen paused", stopped, next, reachable, "paused", freqtradev1alpha1.ReasonAsExpected, true},
 		{"still running after a stop call", stopped, next, reachable, "running",
 			freqtradev1alpha1.ReasonStateChangePending, true},
 		{"running, but no new poll", stopped, first, reachable, "running",
@@ -601,6 +612,51 @@ var _ = Describe("a poll result", func() {
 			return tradeBot.Status.Phase
 		}).WithPolling(eventuallyPoll).Should(Equal("Error"))
 		Consistently(calls(ctx, key, "start")).WithTimeout(quiet).WithPolling(eventuallyPoll).Should(BeZero())
+	})
+
+	It("gets a paused bot stopped", func(ctx SpecContext) {
+		key := createStoppedBot(ctx, "polled-paused-stop")
+		poll(ctx, key, "paused")
+		Eventually(calls(ctx, key, "stop")).WithPolling(eventuallyPoll).Should(Equal(1))
+	})
+
+	DescribeTable("leaves a bot alone that should run and isn't stopped", func(ctx SpecContext, name, state string) {
+		key := createRunningBot(ctx, name)
+		poll(ctx, key, state)
+		Eventually(stateReconciled(ctx, key)).WithPolling(eventuallyPoll).
+			Should(Equal(freqtradev1alpha1.ReasonBotNotRunning))
+		// Reconciles start a stopped bot, but not this one.
+		setReady(ctx, key, 0, "Pending")
+		setReady(ctx, key, 1, "Running")
+		Consistently(calls(ctx, key, "start")).WithTimeout(quiet).WithPolling(eventuallyPoll).Should(BeZero())
+		Expect(stateReconciled(ctx, key)(Default)).To(Equal(freqtradev1alpha1.ReasonBotNotRunning))
+	},
+		Entry("because somebody paused it", "polled-paused", "paused"),
+		Entry("because freqtrade reports a state we don't know", "polled-unknown", "unknown"),
+	)
+
+	It("is stored whatever freqtrade calls its state", func(ctx SpecContext) {
+		key := createRunningBot(ctx, "polled-new-word")
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case pathShowConfig:
+				_, _ = w.Write([]byte(`{"state":"reload_config","dry_run":true}`))
+			case pathCount:
+				_, _ = w.Write([]byte(`{"current":2,"max":5}`))
+			default:
+				_, _ = w.Write([]byte(`{}`))
+			}
+		}))
+		DeferCleanup(srv.Close)
+		var tradeBot freqtradev1alpha1.TradeBot
+		Expect(k8sClient.Get(ctx, key, &tradeBot)).To(Succeed())
+		fresh, reachable, _ := pollWithClient(ctx, botclient.New(srv.URL, "", ""), &tradeBot)
+		Expect(writePollResult(ctx, testReconciler.Client, &tradeBot, fresh, reachable, metav1.Now())).To(Succeed())
+
+		Expect(k8sClient.Get(ctx, key, &tradeBot)).To(Succeed())
+		Expect(tradeBot.Status.Bot.State).To(Equal("unknown"))
+		Expect(tradeBot.Status.Bot.LastPollError).To(ContainSubstring("reload_config"))
+		Expect(tradeBot.Status.Bot.OpenTrades).To(HaveValue(Equal(2)))
 	})
 
 	// Nothing reconciles such a bot, because that would start it. So the poll

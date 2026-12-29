@@ -53,12 +53,17 @@ unreachable keeps its last known-good numbers rather than losing them, with `las
 condition (`False`, reason `ConnectionRefused`/`AuthFailed`/`Timeout`) saying they're now stale. A struggling bot backs
 off exponentially, capped at 10x its own `interval`, so a genuinely down bot doesn't get hammered with retries.
 
+`state` is `running`, `paused` or `stopped`, as freqtrade reports it. `kubectl get tradebots` shows it as `STATE`. For any
+other word it is `unknown`, and `lastPollError` quotes the word. That can be `reload_config` for a moment, or something
+a newer freqtrade has added. Everything else from the poll is stored as usual.
+
 Per-bot metrics, labelled `{namespace, tradebot, strategy, exchange, dry_run}`:
 
 | Metric | Type | What it means |
 |---|---|---|
 | `freqtrade_bot_up` | Gauge | `1` if the most recent poll succeeded, else `0` - what you'd alert on first. |
-| `freqtrade_bot_state` | Gauge | `1` if the bot reports itself `running`, else `0`. |
+| `freqtrade_bot_state` | Gauge | `1` if the bot reports itself `running`, else `0`, so also if it is paused. |
+| `freqtrade_bot_paused` | Gauge | `1` if the bot is paused, else `0`. It opens no new trades then, but still looks after the open ones. With both at `0` the bot is stopped, or its state unknown, and open trades are on their own. |
 | `freqtrade_bot_open_trades` / `freqtrade_bot_max_open_trades` | Gauge | Current vs. configured max open trades. |
 | `freqtrade_bot_profit_abs` / `freqtrade_bot_profit_ratio` | Gauge | All-time profit, in stake currency and as a ratio (`0.05` = 5%). |
 | `freqtrade_bot_balance` | Gauge | Total portfolio value in stake currency. |

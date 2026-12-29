@@ -522,7 +522,7 @@ func (r *Reconciler) reconcileState(
 		})
 	}
 
-	observed := "unknown"
+	observed := stateUnknown
 	if tradeBot.Status.Bot != nil {
 		observed = tradeBot.Status.Bot.State
 	}
@@ -532,16 +532,20 @@ func (r *Reconciler) reconcileState(
 			// meanwhile. The next result starts a reconcile of its own.
 			return 0, nil
 		}
-		// Back to Running before the next poll: "running" is no longer true.
-		observed = ""
+		// Back to Running before the next poll: whatever that one saw, the
+		// operator has stopped the bot since.
+		observed = stateStopped
 	}
-	if (desired == freqtradev1beta1.TradeBotStateRunning && observed == stateRunning) ||
-		(desired == freqtradev1beta1.TradeBotStateStopped && observed == stateStopped) {
+	// Only a stopped bot is started: a paused one was paused by somebody. And
+	// everything but a stopped bot is stopped, whatever its state is called.
+	if desired == freqtradev1beta1.TradeBotStateRunning && observed != stateStopped {
 		return 0, patchTradeBotStatus(ctx, r.Client, tradeBot, func() {
-			meta.SetStatusCondition(&tradeBot.Status.Conditions, metav1.Condition{
-				Type: freqtradev1alpha1.ConditionStateReconciled, Status: metav1.ConditionTrue,
-				Reason: freqtradev1alpha1.ReasonAsExpected,
-			})
+			meta.SetStatusCondition(&tradeBot.Status.Conditions, runningCondition(observed))
+		})
+	}
+	if desired == freqtradev1beta1.TradeBotStateStopped && observed == stateStopped {
+		return 0, patchTradeBotStatus(ctx, r.Client, tradeBot, func() {
+			meta.SetStatusCondition(&tradeBot.Status.Conditions, stateReconciledCondition())
 		})
 	}
 
@@ -559,6 +563,14 @@ func (r *Reconciler) reconcileState(
 	return r.reconcileStateChange(ctx, tradeBot, botclient.New(botBaseURL(tradeBot), username, password), desired)
 }
 
+// stateReconciledCondition is StateReconciled for a bot that is what spec.state says.
+func stateReconciledCondition() metav1.Condition {
+	return metav1.Condition{
+		Type: freqtradev1alpha1.ConditionStateReconciled, Status: metav1.ConditionTrue,
+		Reason: freqtradev1alpha1.ReasonAsExpected,
+	}
+}
+
 // stateUnverifiedCondition is StateReconciled for a bot that can't be reached.
 func stateUnverifiedCondition() metav1.Condition {
 	return metav1.Condition{
@@ -568,28 +580,35 @@ func stateUnverifiedCondition() metav1.Condition {
 	}
 }
 
-// polledRunningCondition is StateReconciled for a bot that should be Running,
-// after a poll. A poll must not get such a bot started. It can't tell one that
-// came back stopped after a restart from one that somebody stopped by hand:
+// runningCondition is StateReconciled for a bot that should be Running and was
+// seen in state observed, as long as nobody tells it to start.
+//
+// A poll result must not get such a bot started. It can't tell one that came
+// back stopped after a restart from one that somebody stopped by hand:
 // freqtrade doesn't record a stop, and a restart right after one looks like any
 // other. It also stops itself after an error. A wrong start trades with money,
 // so all this does is not to claim that the bot runs.
-func polledRunningCondition(reachable metav1.Condition, observed string) metav1.Condition {
-	if reachable.Status != metav1.ConditionTrue {
-		return stateUnverifiedCondition()
-	}
+func runningCondition(observed string) metav1.Condition {
 	if observed == stateRunning {
-		return metav1.Condition{
-			Type: freqtradev1alpha1.ConditionStateReconciled, Status: metav1.ConditionTrue,
-			Reason: freqtradev1alpha1.ReasonAsExpected,
-		}
+		return stateReconciledCondition()
 	}
-	return metav1.Condition{
+	cond := metav1.Condition{
 		Type: freqtradev1alpha1.ConditionStateReconciled, Status: metav1.ConditionFalse,
 		Reason: freqtradev1alpha1.ReasonBotNotRunning,
-		Message: "The bot is stopped: by hand, by freqtrade after an error, or because it came back that way after a " +
-			"restart. The operator can't tell which, so a poll doesn't get it started. Start it in FreqUI or Telegram",
 	}
+	switch observed {
+	case stateStopped:
+		cond.Message = "The bot is stopped: by hand, by freqtrade after an error, or because it came back that way " +
+			"after a restart. The operator can't tell which, so a poll doesn't get it started. " +
+			"Start it in FreqUI or Telegram"
+	case statePaused:
+		cond.Message = "The bot is paused: it opens no new trades, but still looks after the open ones. " +
+			"The operator leaves it that way. Start it in FreqUI or Telegram"
+	default:
+		cond.Message = "The operator doesn't know the state freqtrade reports, see status.bot.lastPollError. " +
+			"It leaves the bot alone"
+	}
+	return cond
 }
 
 // stopSentSincePoll reports whether tradeBot was sent a stop call after the
