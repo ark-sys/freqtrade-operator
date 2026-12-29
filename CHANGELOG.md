@@ -30,7 +30,10 @@ tag as a starting point for the next section - a draft aid, not a substitute for
   Setting `Auto` no longer restarts a bot that already runs the current config.
   To keep track, the operator reads the bot's pod, for which it already had the permission, and once a bot's config
   changes, it writes the annotation `freqtrade.io/running-config` on the bot's `StatefulSet`.
-  The upgrade doesn't restart any bot. A `ConfigDrift` that a restart has already cured clears with it.
+  The upgrade doesn't restart any bot. A `ConfigDrift` that a restart has already cured clears with it. But if you
+  restarted a bot and then took the change back before the upgrade, 0.1.3 has left no trace of that, and the condition
+  goes on saying `False`. Restart such a bot once to be sure. Going back to 0.1.3 can restart a bot that was restarted
+  under `Manual` and set to `Auto` later, because 0.1.3 writes the current hash on its pod template again.
 
 ## [0.1.3] - 2026-12-28
 

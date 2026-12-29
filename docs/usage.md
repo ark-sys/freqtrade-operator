@@ -106,7 +106,8 @@ and restarting a bot that's holding open positions is a decision this operator w
   this command, `kubectl delete pod`, or the loss of its node.
 - **`Auto`.** The operator writes the new config's hash onto the StatefulSet's pod template annotations itself, and
   Kubernetes' own rolling update carries out the restart - no `ConfigDrift` ever appears, since the operator keeps the
-  template current on its own.
+  template current on its own. If the old pod isn't ready at that moment, Kubernetes may not replace it, and `ConfigDrift`
+  doesn't show that. Delete the pod then.
 
 In two cases `ConfigDrift` can be `True` for a bot that already runs the right config. It stays `True` until the pod is
 replaced:
